@@ -1254,7 +1254,24 @@ function renderBaskets(){
     ${S.prior&&S.prior[b.uid]?`<div class="keep">🧺 已有舊籃：之前的批次還有 ${S.prior[b.uid].n} 件在籃內（${[...S.prior[b.uid].boxes].map(esc).join('、')}），不用另開新籃</div>`:''}
     <div class="list">${b.ls.map(l=>`<div class="it"><img src="${esc(l.img)}" loading="lazy" onerror="this.style.visibility='hidden'">
       <div class="tx">${esc(dn(l))}<br><span class="muted">${esc(l.box)}${l.st&&l.st!=='onFlight'?' ・ 狀態 '+esc(l.st):''}</span></div>
-      <div>${rem(l)<=0?'✅':`<span style="color:var(--bad)">缺 ${rem(l)}</span>`}</div></div>`).join('')}</div></div>`}).join('')||'<div class="empty">沒有符合的籃子</div>';
+      <div style="text-align:center">${rem(l)<=0?'✅':`<span style="color:var(--bad)">缺 ${rem(l)}</span>`}${(S.rcv[l.id]||0)>0&&!S.closed?`<br><button class="btn gray" style="padding:4px 8px;font-size:13px;margin-top:4px" onclick="unassign('${esc(l.id)}')">取消</button>`:''}</div></div>`).join('')}</div></div>`}).join('')||'<div class="empty">沒有符合的籃子</div>';
+}
+async function unassign(lid){   // 籃子頁：配錯籃 → 從籃子取消一件（任何手機都能取消，不限自己配的）
+  const l=S.lines.find(x=>x.id===lid), n=l?(S.rcv[l.id]||0):0;
+  if(!l||n<=0)return toast('這件還沒配籃');
+  if(S.closed)return toast('批次已結案，不能取消');
+  const sg=sgDone(l)>=n, ex=allEx().filter(e=>e.vc&&e.vc.lid===l.id);
+  if(!(await ask(`從籃 ${l.uid}（${l.name}）取消一件？\n${dn(l)}\n\n衣服請從這個籃子拿出來，再重新掃描配到正確的籃子。`+
+    (sg?`\n\n⚠️ 這件已經下載過 SG 入庫檔，若已上傳到 SG，SG 那邊要自己修正。`:'')+
+    (ex.length?`\n\n這件是從回報「廠商確認」配進來的，取消後回報那邊會恢復成「待配籃」。`:''),'取消這件')))return;
+  S.rcv[l.id]=n-1;
+  const i=myLog.lastIndexOf(l.id);if(i>=0)myLog.splice(i,1);   // 避免之後按「復原」又扣一次
+  const b=db.batch();
+  b.update(db.collection(C.state).doc(S.id),new FP('rcv',l.id),FV.increment(-1));
+  b.update(db.collection(C.batches).doc(S.id),{done:FV.increment(-1)});
+  if(ex.length&&n-1<l.qty)b.update(db.collection(C.ex).doc(ex[ex.length-1]._id),{vc:FV.delete()});
+  await b.commit().catch(e=>toast('同步失敗：'+e.message,4000));
+  clearResult();render(false);toast(`已從籃 ${l.uid} 取消一件`,2500);
 }
 // 舊資料的類型 → 新分類
 const catOf=t=>t===T_NA||t==='入庫單上沒有（多出）'?'na':t===T_PD||t==='名稱/標籤不符'?'pd':'ot';
