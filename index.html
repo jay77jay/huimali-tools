@@ -202,7 +202,7 @@
     <div class="card">
       <button class="btn big" id="lblBtn">🏷 列印籃子標籤</button>
       <label style="display:flex;gap:8px;align-items:center;margin-top:8px;font-size:15px"><input type="checkbox" id="lblSkip" checked style="width:20px;height:20px">已經有舊籃的客人不印（避免重複開籃）</label>
-      <p class="muted" style="margin:6px 0 0">A4 標籤紙 3×10 格（70×29.7mm），同一個 ID 只印一張，多張入庫單也不會重複。</p>
+      <p class="muted" style="margin:6px 0 0">A4 標籤紙 3×10 格（70×29.7mm），同一個 ID 只印一張，多張入庫單也不會重複。<br>印過的客人會記下來；後來才加進來的入庫單，只會印新的客人。</p>
     </div>
     <div id="basketList"></div>
   </section>
@@ -258,6 +258,7 @@
   <label class="muted" style="display:block;margin-top:8px">照片（吊牌＋衣服）</label>
   <input type="file" id="exPhoto" accept="image/*" capture="environment">
   <img id="exPrev" class="exph" style="display:none">
+  <button class="btn gray" id="exNoPhoto" style="display:none;margin-top:6px">移除照片</button>
   <div class="row"><button class="btn gray" id="exCancel">取消</button><button class="btn warn" id="exSave">儲存</button></div>
 </div></div>
 <div class="modal" id="mSt"><div class="sheet">
@@ -969,7 +970,7 @@ async function openBatch(id){
   let exFirst=true;
   unsub.push(db.collection(C.ex).where('bid','==',id).onSnapshot(q=>{if(!S||S.id!==id)return;const all=q.docs.map(d=>({_id:d.id,...d.data()})).sort((a,b)=>a.t-b.t);S.ex=all.filter(x=>!x.lid);S.lst={};all.filter(x=>x.lid).forEach(x=>S.lst[x.lid]=x);render(false);
     if(exFirst&&!q.metadata.fromCache){exFirst=false;fixExNo(id).catch(e=>console.warn(e))}}));
-  unsub.push(db.collection(C.batches).doc(id).onSnapshot(d=>{if(d.exists&&S&&S.id===id){S.name=d.data().name;S.files=d.data().files;S.closed=d.data().closed;S.locked=!!d.data().locked;render(false)}}));
+  unsub.push(db.collection(C.batches).doc(id).onSnapshot(d=>{if(d.exists&&S&&S.id===id){S.name=d.data().name;S.files=d.data().files;S.closed=d.data().closed;S.locked=!!d.data().locked;S.lblDone=d.data().lblDone||{};S.repShared=d.data().repShared||0;render(false)}}));
   render();show('match');showBoxBtns();
   loadPrior().catch(e=>console.warn(e));
 }
@@ -1394,7 +1395,8 @@ function renderReport(){
   $('#repText').textContent=L.join('\n');prepRep();
   renderSG();renderFiles();
 }
-async function delEx(i){if(await ask(`刪除這筆例外（${exLbl(S.ex[i])}）？\n這個編號會空著，其他編號不會變。`,'刪除')){db.collection(C.ex).doc(S.ex[i]._id).delete().catch(e=>toast(e.message))}}
+const shTime=()=>{const d=new Date(S.repShared);return `${d.getMonth()+1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2,'0')}`};
+async function delEx(i){if(await ask(`刪除這筆例外（${exLbl(S.ex[i])}）？\n這個編號會空著，其他編號不會變。`+(S.repShared?`\n\n⚠ 這批的回報在 ${shTime()} 已經分享過，客戶手上可能有「${exLbl(S.ex[i])}」。刪除後之後的回報不會再出現，必要時請另外跟客戶說明。`:''),'刪除')){db.collection(C.ex).doc(S.ex[i]._id).delete().catch(e=>toast(e.message))}}
 
 /* ================= 籃子標籤 =================
    有開 EZFUN 本機服務（Jay 電腦 start-shipment-agent.bat，localhost:3096）時，跟黑貓託運單一樣直接送印：
@@ -1409,22 +1411,68 @@ async function agentUp(){
   if(IS_IOS||/Android/i.test(navigator.userAgent)) return false;   // 手機連不到店裡電腦的 localhost
   try{const c=new AbortController();setTimeout(()=>c.abort(),1500);return (await fetch(AGENT+'/agent/ping',{signal:c.signal})).ok}catch(e){return false}
 }
-async function lblList(){
+async function lblList(sel){   // sel：{files 要印的入庫單, ex 不印的客人}
   const skip=$('#lblSkip').checked;
   if(skip&&!S.prior){toast('讀取舊籃資料中…',30000);for(let i=0;i<30&&!S.prior;i++)await new Promise(r=>setTimeout(r,1000));$('#toast').style.display='none';
     if(!S.prior){await ask('舊籃資料還沒讀完，無法判斷哪些客人已有舊籃。請稍後再按一次。','好',true);return null}}   // 沒等到會把已有舊籃的客人也印進去
-  const seen=new Set(),list=[];let skipped=0;
+  const seen=new Set(),list=[],old=[];
   [...S.lines].sort((a,b)=>(a.uid.slice(-1)-b.uid.slice(-1))||(+a.uid-+b.uid)).forEach(l=>{
-    if(seen.has(l.uid))return;seen.add(l.uid);
-    if(skip&&S.prior[l.uid]){skipped++;return}
+    const u=String(l.uid);
+    if(!sel.files.has(l.box)||sel.ex.has(u)||seen.has(u))return;seen.add(u);
+    if(skip&&S.prior[l.uid]){old.push(u);return}
     list.push(l)});
-  return {list,skipped};
+  return {list,skipped:old.length,old};
 }
-function browserPrint(list){
+/* 2026-11-30：已經印過標籤的客人記在批次文件 lblDone {客人ID:{at,by,k}}（k：print 印過／had 之前就印了／old 有舊籃不印）。
+   清點到一半廠商才給第 10 張入庫單 → 再按列印只印新客人，前面 9 張不用重印。
+   功能上線前就印過的批次沒有紀錄 → 讓同仁把印過的入庫單取消勾選，那些客人當作已印（一起記下來，下次就有完整紀錄） */
+function lblFileMap(){
+  const m=new Map();(S.files||[]).forEach(f=>m.set(f,new Set()));
+  S.lines.forEach(l=>{if(!m.has(l.box))m.set(l.box,new Set());m.get(l.box).add(String(l.uid))});
+  return m;
+}
+function pickLbl(){return new Promise(res=>{
+  const done=S.lblDone||{}, has=Object.keys(done).length>0, fm=lblFileMap(), files=[...fm.keys()].filter(f=>fm.get(f).size);
+  const nDone=f=>[...fm.get(f)].filter(u=>done[u]).length;
+  const b=$('#mPickBody');
+  b.innerHTML=`<h2>要印哪幾張入庫單的標籤？</h2>
+    ${has?'':`<p style="color:#b45309;margin:4px 0 8px">這批還沒有列印紀錄。如果之前已經印過部分入庫單（例：先來的 9 張已印，後來加第 10 張），請把<b>已經印過的取消勾選</b>。</p>`}
+    <div class="list">${files.map((f,i)=>{const n=nDone(f),all=fm.get(f).size,full=has&&n>=all;
+      return `<label class="it" style="gap:10px;cursor:pointer"><input type="checkbox" data-i="${i}" ${full?'':'checked'} style="width:22px;height:22px;flex:none">
+      <div class="tx"><b>${esc(f)}</b><br><span class="muted">${all} 位客人</span>${has?(full?' <b style="color:#16a34a">已印過</b>':n?` <span class="muted">（${n} 位已印過）</span>`:' <b style="color:#2563eb">還沒印</b>'):''}</div></label>`}).join('')}</div>
+    ${has?`<label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" id="lpAgain" style="width:20px;height:20px">已經印過的客人也重印（標籤弄丟、印壞時才勾）</label>`:''}
+    <div id="lpSum" style="margin-top:8px;font-weight:600"></div>
+    <div class="row"><button class="btn gray" id="lpNo">取消</button><button class="btn" id="lpYes">下一步</button></div>`;
+  const calc=()=>{
+    const on=new Set(),off=new Set();
+    b.querySelectorAll('input[data-i]').forEach(x=>(x.checked?on:off).add(files[+x.dataset.i]));
+    const again=has&&$('#lpAgain').checked, ex=new Set();
+    if(!again)Object.keys(done).forEach(u=>ex.add(u));
+    const had=new Set();if(!has)off.forEach(f=>fm.get(f).forEach(u=>{ex.add(u);had.add(u)}));   // 沒紀錄：沒勾的入庫單＝之前印過了
+    const want=new Set();on.forEach(f=>fm.get(f).forEach(u=>{if(!ex.has(u))want.add(u)}));
+    $('#lpSum').textContent=`預計印 ${want.size} 位客人`+(ex.size&&on.size?`（已印過的客人不重印）`:'')+`；有舊籃的客人另外再扣掉`;
+    return {files:on,ex,had};
+  };
+  b.querySelectorAll('input').forEach(x=>x.onchange=calc);calc();
+  $('#lpNo').onclick=()=>{close('#mPick');res(null)};
+  $('#lpYes').onclick=()=>{const r=calc();if(!r.files.size)return toast('請至少勾一張入庫單');close('#mPick');res(r)};
+  $('#mPick').classList.add('on');
+})}
+// 印成功才記：印過的客人＋沒紀錄時同仁說已經印過的＋有舊籃不用印的
+function markLbl(uids,had,old){
+  const at=Date.now(),by=me(),m={};
+  (had||[]).forEach(u=>m[u]={at,by,k:'had'});(old||[]).forEach(u=>m[u]={at,by,k:'old'});uids.forEach(u=>m[u]={at,by,k:'print'});
+  if(!Object.keys(m).length)return;
+  S.lblDone={...(S.lblDone||{}),...m};
+  db.collection(C.batches).doc(S.id).set({lblDone:m},{merge:true}).catch(e=>toast('列印紀錄沒存到：'+e.message,4000));
+}
+function browserPrint(list,onOk){
   $('#lblArea').innerHTML=lblCells(list);
   document.body.classList.add('lbl');
   // iPhone 的列印是非同步的，等列印視窗關掉（afterprint）才恢復畫面
-  const done=()=>document.body.classList.remove('lbl');
+  let fin=false;
+  const done=()=>{if(fin)return;fin=true;document.body.classList.remove('lbl');   // 瀏覽器不會告訴我們有沒有真的印 → 問同仁
+    if(onOk)setTimeout(async()=>{if(await ask(`${list.length} 張標籤有印出來嗎？\n有的話會記下來，之後加入新的入庫單時這些客人不會重印。`,'有印出來'))onOk()},300)};
   addEventListener('afterprint',done,{once:true});setTimeout(done,120000);
   setTimeout(()=>window.print(),300);
 }
@@ -1437,7 +1485,7 @@ async function workerUp(){
 function waitJob(ref,ms){return new Promise(res=>{let un=()=>{};
   const t=setTimeout(()=>{un();res(null)},ms);
   un=ref.onSnapshot(s=>{const x=s.data();if(x&&['done','error','cancelled'].includes(x.status)){clearTimeout(t);un();res(x)}},()=>{})})}
-async function remotePrint(list,info,path){
+async function remotePrint(list,info,path,onOk){
   const u=auth.currentUser;
   toast('已送出，等店裡電腦送印…',600000);
   let ref,d;
@@ -1456,43 +1504,47 @@ async function remotePrint(list,info,path){
     }
   }catch(e){d={status:'error',error:e.message}}
   $('#toast').style.display='none';
-  if(d.status==='done')return ask(`✅ 已送印\n${info}\n檔案：${(d.result&&d.result.path)||path}`,'好',true);
-  if(await ask(`送印失敗：${d.error||d.status}\n\n改用瀏覽器列印視窗？`,'瀏覽器列印'))browserPrint(list);
+  if(d.status==='done'){if(onOk)onOk();return ask(`✅ 已送印\n${info}\n檔案：${(d.result&&d.result.path)||path}`,'好',true)}
+  if(await ask(`送印失敗：${d.error||d.status}\n\n改用瀏覽器列印視窗？`,'瀏覽器列印'))browserPrint(list,onOk);
 }
 $('#lblBtn').onclick=async()=>{
-  const r=await lblList();if(!r)return;const {list,skipped}=r;
-  if(!list.length)return ask(`沒有要印的標籤${skipped?`（${skipped} 位都已有舊籃）`:''}`,'好',true);
+  const sel=await pickLbl();if(!sel)return;
+  const r=await lblList(sel);if(!r)return;const {list,skipped,old}=r;
+  const ok=()=>markLbl(list.map(l=>String(l.uid)),[...sel.had],old);
+  if(!list.length){if(sel.had.size||old.length)markLbl([],[...sel.had],old);return ask(`沒有要印的標籤${skipped?`（${skipped} 位已有舊籃）`:''}${sel.ex.size?'，其他客人都已經印過了':''}`,'好',true)}
   const pages=Math.ceil(list.length/30), info=`共 ${list.length} 張標籤、${pages} 頁${skipped?`（${skipped} 位已有舊籃，不印）`:''}`;
-  const dir=`${V.name}${ymd()}入`, name=`${dir}-籃子標籤${S.files.length?'-'+fileTag():''}.pdf`;
+  const tag=[...sel.files].join('_').replace(/\//g,'_');
+  const dir=`${V.name}${ymd()}入`, name=`${dir}-籃子標籤${tag?'-'+tag:''}${sel.files.size<lblFileMap().size?'-補印':''}.pdf`;
   if(!(await agentUp())){
     toast('檢查店裡電腦…',5000);const up=await workerUp();$('#toast').style.display='none';
-    if(!up){toast(info+'（店裡電腦的送印程式沒開，改用瀏覽器列印）',4000);return browserPrint(list)}
+    if(!up){toast(info+'（店裡電腦的送印程式沒開，改用瀏覽器列印）',4000);return browserPrint(list,ok)}
     if(!(await ask(`${info}\n\n由店裡電腦送印到：${LBL_PRINT.printer}\n⚠ 請先確認「手送台」已放好 ${pages} 張厚紙，人不在印表機旁先別按。\n\n（檔案存到 Downloads\\${dir}\\）`,'送印'))){
-      if(await ask('改用瀏覽器列印視窗？','瀏覽器列印'))browserPrint(list);return}
-    return remotePrint(list,info,dir+'/'+name);
+      if(await ask('改用瀏覽器列印視窗？','瀏覽器列印'))browserPrint(list,ok);return}
+    return remotePrint(list,info,dir+'/'+name,ok);
   }
   if(!(await ask(`${info}\n\n印表機：${LBL_PRINT.printer}\n請先在「手送台」放好 ${pages} 張厚紙，再按送印。\n\n（檔案存到 Downloads\\${dir}\\）`,'送印'))){
-    if(await ask('改用瀏覽器列印視窗？','瀏覽器列印'))browserPrint(list);return}
+    if(await ask('改用瀏覽器列印視窗？','瀏覽器列印'))browserPrint(list,ok);return}
   toast('產生 PDF 並送印中…',20000);
   try{
     const res=await fetch(AGENT+'/agent/labels',{method:'POST',headers:{'Content-Type':'application/json','X-Agent':'1'},
       body:JSON.stringify({path:dir+'/'+name,labels:list.map(l=>[String(l.uid),String(l.name||'')]),...LBL_PRINT})});
     const j=await res.json().catch(()=>({}));$('#toast').style.display='none';
     if(!res.ok||!j.ok)throw new Error(j.error||('本機服務回應 '+res.status+(res.status===404?'（server.js 還沒加入籃子標籤送印功能）':'')));
-    await ask(`✅ 已送印\n${info}\n檔案：${j.path||dir+'\\'+name}`,'好',true);
+    ok();await ask(`✅ 已送印\n${info}\n檔案：${j.path||dir+'\\'+name}`,'好',true);
   }catch(e){
     $('#toast').style.display='none';
     if(e instanceof TypeError)e.message='本機服務不接受這個網頁送印（server.js 還沒加入籃子標籤送印功能，或 Chrome 沒允許存取區域網路）';
-    if(await ask(`送印失敗：${e.message}\n\n改用瀏覽器列印視窗？`,'瀏覽器列印'))browserPrint(list);
+    if(await ask(`送印失敗：${e.message}\n\n改用瀏覽器列印視窗？`,'瀏覽器列印'))browserPrint(list,ok);
   }
 };
 
 /* ================= 例外 ================= */
 let exEditId=null;   // 修改中的例外（null＝新增）
+const exPrevShow=()=>{$('#exPrev').src=exPhotoData||'';$('#exPrev').style.display=exPhotoData?'block':'none';$('#exNoPhoto').style.display=exPhotoData?'':'none'};
 function openEx(note=''){
   exEditId=null;$('#exTitle').textContent='記錄例外';
   $('#exBox').innerHTML=boxes().map(b=>`<option ${b===curBox?'selected':''}>${esc(b)}</option>`).join('')+'<option>不確定</option>';
-  $('#exNote').value=note;$('#exPhoto').value='';$('#exPrev').style.display='none';exPhotoData=null;
+  $('#exNote').value=note;$('#exPhoto').value='';exPhotoData=null;exPrevShow();
   $('#mEx').classList.add('on');
 }
 function editEx(i){
@@ -1501,7 +1553,7 @@ function editEx(i){
   $('#exBox').innerHTML=opts.map(b=>`<option ${b===e.box?'selected':''}>${esc(b)}</option>`).join('');
   if(![...$('#exType').options].some(o=>o.value===e.type))$('#exType').insertAdjacentHTML('beforeend',`<option>${esc(e.type)}</option>`);
   $('#exType').value=e.type;$('#exNote').value=e.note||'';$('#exPhoto').value='';
-  exPhotoData=e.photo||null;$('#exPrev').src=exPhotoData||'';$('#exPrev').style.display=exPhotoData?'block':'none';
+  exPhotoData=e.photo||null;exPrevShow();
   $('#mEx').classList.add('on');
 }
 $('#exPhoto').onchange=e=>{
@@ -1509,10 +1561,15 @@ $('#exPhoto').onchange=e=>{
   const img=new Image(); img.onload=()=>{
     const s=Math.min(1,900/Math.max(img.width,img.height)), c=document.createElement('canvas');
     c.width=img.width*s;c.height=img.height*s;c.getContext('2d').drawImage(img,0,0,c.width,c.height);
-    exPhotoData=c.toDataURL('image/jpeg',.7);$('#exPrev').src=exPhotoData;$('#exPrev').style.display='block';URL.revokeObjectURL(img.src)};
+    exPhotoData=c.toDataURL('image/jpeg',.7);exPrevShow();URL.revokeObjectURL(img.src)};
   img.src=URL.createObjectURL(f);
 };
 $('#exCancel').onclick=()=>close('#mEx');
+// 只拿掉照片（文字說明還在回報裡）。整件其實沒問題的話，應該用回報頁的「刪除」整筆拿掉
+$('#exNoPhoto').onclick=async()=>{
+  if(exEditId&&S.repShared&&!(await ask(`這批的回報在 ${shTime()} 已經分享過，客戶手上可能已經有這張照片。\n仍要移除照片？`,'移除')))return;
+  exPhotoData=null;$('#exPhoto').value='';exPrevShow();toast('按「儲存」才會生效');
+};
 $('#exSave').onclick=()=>{
   const v={type:$('#exType').value,box:$('#exBox').value,note:$('#exNote').value.trim(),photo:exPhotoData||null};
   if(exEditId){
@@ -1704,7 +1761,9 @@ function prepRep(){
   if(REPF.key!==key){const R={key,files:null};R.p=makeSheets(REP).then(a=>R.files=a);REPF=R;
     if(SHQ){SHQ=null;$('#shareRep').textContent='文字＋照片分享（LINE）'}}
   return REPF}
+const markShared=()=>{if(!S)return;S.repShared=Date.now();db.collection(C.batches).doc(S.id).update({repShared:S.repShared,repSharedBy:me()}).catch(e=>console.warn(e))};
 function dlFiles(files,why){
+  markShared();
   files.forEach((f,i)=>setTimeout(()=>{const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=f.name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)},i*250));
   toast(`${why}：已下載 ${files.length} 張照片、文字已複製`,4500)}
 // Chrome 一次最多分享 10 個檔案（超過會回 Permission denied）→ 每 10 張一批，每批要再按一次按鈕
@@ -1716,12 +1775,13 @@ $('#shareRep').onclick=async()=>{
   const R=prepRep(),ready=!!R.files;
   if(!ready)toast('照片處理中…',3000);
   const files=R.files||await R.p;
-  if(!files.length){toast('沒有照片，文字已複製，可直接貼到 LINE',3000);return}
+  if(!files.length){markShared();toast('沒有照片，文字已複製，可直接貼到 LINE',3000);return}
   if(!(navigator.canShare&&navigator.canShare({files:files.slice(0,1)}))){dlFiles(files,'這台裝置不支援直接分享');return}
   if(!SHQ||SHQ.key!==R.key||SHQ.i>=SHQ.groups.length)SHQ={key:R.key,i:0,groups:chunk(files,SHARE_MAX)};
   const Q=SHQ,g=Q.groups[Q.i],n=Q.groups.length;
   try{
     await navigator.share(Q.i===0?{files:g,text}:{files:g});
+    if(Q.i===0)markShared();
     Q.i++;shareLbl();
     toast(Q.i<n?`第 ${Q.i}/${n} 批已分享，請再按綠色按鈕分享下一批`:(n>1?`${n} 批照片都分享完了；`:'')+'文字也已複製，LINE 沒帶到文字的話長按貼上',4500)}
   catch(e){
@@ -1729,7 +1789,7 @@ $('#shareRep').onclick=async()=>{
     if(e.name==='NotAllowedError'&&!ready){toast('照片已準備好，請再按一次分享',4000);return}
     SHQ=null;shareLbl();dlFiles(files,'無法直接分享（'+e.message+'）')}
 };
-$('#copyRep').onclick=async()=>{try{await navigator.clipboard.writeText($('#repText').textContent);toast('已複製，可貼到 LINE')}catch(e){toast('複製失敗，請長按文字手動複製')}};
+$('#copyRep').onclick=async()=>{try{await navigator.clipboard.writeText($('#repText').textContent);markShared();toast('已複製，可貼到 LINE')}catch(e){toast('複製失敗，請長按文字手動複製')}};
 $('#showClosed').onclick=()=>{showClosed=!showClosed;$('#showClosed').textContent=showClosed?'隱藏已結案':'顯示已結案';showList()};
 $('#backBtn').onclick=()=>showList();
 $('#upFile').onchange=async e=>{const fs=[...e.target.files];e.target.value='';if(!fs.length)return;
