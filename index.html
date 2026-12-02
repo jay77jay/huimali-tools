@@ -1514,7 +1514,7 @@ $('#lblBtn').onclick=async()=>{
   if(!list.length){if(sel.had.size||old.length)markLbl([],[...sel.had],old);return ask(`沒有要印的標籤${skipped?`（${skipped} 位已有舊籃）`:''}${sel.ex.size?'，其他客人都已經印過了':''}`,'好',true)}
   const pages=Math.ceil(list.length/30), info=`共 ${list.length} 張標籤、${pages} 頁${skipped?`（${skipped} 位已有舊籃，不印）`:''}`;
   const tag=[...sel.files].join('_').replace(/\//g,'_');
-  const dir=`${V.name}${ymd()}入`, name=`${dir}-籃子標籤${tag?'-'+tag:''}${sel.files.size<lblFileMap().size?'-補印':''}.pdf`;
+  const dir=`${V.name}${batchDay()}入`, name=`${dir}-籃子標籤${tag?'-'+tag:''}${sel.files.size<lblFileMap().size?'-補印':''}.pdf`;
   if(!(await agentUp())){
     toast('檢查店裡電腦…',5000);const up=await workerUp();$('#toast').style.display='none';
     if(!up){toast(info+'（店裡電腦的送印程式沒開，改用瀏覽器列印）',4000);return browserPrint(list,ok)}
