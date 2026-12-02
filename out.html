@@ -357,6 +357,8 @@ async function syncIndex(){
   return todo.length;
 }
 
+// 一張單在這頁的代號：通常就是訂單號；同一個訂單號寄給好幾個人時，第 2 個人起是「訂單號_2」…（舊紀錄沒有 key，用訂單號）
+const ky=o=>o.key||o.oid;
 /* ============ 解析出庫單 ============ */
 function parseDispatch(wb){
   const ws=wb.Sheets['main']||wb.Sheets[wb.SheetNames[0]];
@@ -434,12 +436,21 @@ async function buildPreview(file){
   toast('同步入庫資料…',8000);
   await syncIndex();
   const rows=parseDispatch(await readBook(file));
-  // 依訂單分組（保持排序後的順序）
-  const orders=[],om={};
+  // 依「訂單＋收件人」分組（保持排序後的順序）。
+  // 同一個訂單號可能寄給好幾個人（客人代買給朋友）→ 每個收件人各一包、各用自己的託運單
+  const orders=[],om={},nameN={};
   for(const r of rows){
-    if(!om[r.oid]){om[r.oid]={oid:r.oid,uid:r.uid,name:r.name,codes:r.tp.split('#').map(s=>s.trim()).filter(Boolean),tp:r.tp,items:[],keep:[],cancel:false};orders.push(om[r.oid])}
-    om[r.oid].items.push({id:r.id,sku:r.sku,img:r.img});
+    const g=r.oid+'|'+r.name.replace(/\s+/g,'');
+    if(!om[g]){const n=nameN[r.oid]=(nameN[r.oid]||0)+1;
+      om[g]={oid:r.oid,key:n>1?r.oid+'_'+n:r.oid,uid:r.uid,name:r.name,codes:[],tps:[],items:[],keep:[],cancel:false};orders.push(om[g])}
+    const o=om[g];
+    if(!o.tps.includes(r.tp))o.tps.push(r.tp);
+    r.tp.split('#').map(s=>s.trim()).filter(Boolean).forEach(c=>{if(!o.codes.includes(c))o.codes.push(c)});
+    o.items.push({id:r.id,sku:r.sku,img:r.img});
   }
+  orders.forEach(o=>{o.tp=o.codes.map(c=>'#'+c).join('');
+    o.codeMix=o.tps.length>1?o.tps.map(t=>t.replace(/#/g,' ').trim()||'（空白）'):null;   // 同一包的件，託運單號卻不一樣
+    o.split=orders.filter(x=>x.oid===o.oid&&x!==o).map(x=>x.name);delete o.tps});
   // 讀入庫索引：這些收件人的所有件
   const uids=[...new Set(rows.map(r=>r.uid))], byUid={};
   for(const part of chunk(uids,30)){
@@ -457,7 +468,7 @@ async function buildPreview(file){
   // 同一個籃子（同 ID）這次有好幾張單
   // 併單：同一個 ID「而且收件人同名」才合併。同 ID 不同收件人＝寄給不同的人，一定要分開寄
   const mk=o=>o.uid+'|'+o.name.replace(/\s+/g,'');
-  const byU={};orders.forEach(o=>(byU[mk(o)]=byU[mk(o)]||[]).push(o.oid));
+  const byU={};orders.forEach(o=>(byU[mk(o)]=byU[mk(o)]||[]).push(ky(o)));
   for(const o of orders){
     const idx={};(byUid[o.uid]||[]).forEach(x=>idx[x.id]=x);
     let found=0,miss=0,shipped=0;
@@ -469,8 +480,8 @@ async function buildPreview(file){
     o.keep=(byUid[o.uid]||[]).filter(x=>!dispatchIds.has(x.id)&&!x.shipped&&got(x)).map(x=>({id:x.id,sku:x.sku,alt:x.alt||[],img:x.img,box:x.box}));
     o.notYet=(byUid[o.uid]||[]).filter(x=>!dispatchIds.has(x.id)&&!x.shipped&&!got(x)).length;
     o.dup=o.codes.filter(c=>used[c]).map(c=>({c,...used[c]}));
-    o.siblings=byU[mk(o)].filter(x=>x!==o.oid);
-    o.mergeInto=byU[mk(o)][0]!==o.oid?byU[mk(o)][0]:null;   // 併到最上面那張
+    o.siblings=byU[mk(o)].filter(x=>x!==ky(o));
+    o.mergeInto=byU[mk(o)][0]!==ky(o)?byU[mk(o)][0]:null;   // 併到最上面那張
     o.status=!found?'none':(miss||shipped)?'bad':o.keep.length?'part':'ok';
     o.partial=found&&found<o.items.length;   // 有幾件是舊流程入庫
   }
@@ -486,12 +497,14 @@ function sumHtml(orders){
 function orderCard(o,{preview=false,packed=false}={}){
   const s=o.cancel?'cancel':o.status;
   const itemTag=it=>({ok:'',none:'<span class="st st-none">無紀錄</span>',miss:'<span class="st st-bad">未到貨</span>',shipped:`<span class="st st-bad">已出過 ${esc(it.outName||'')}</span>`}[it.s]||'');
-  return `<div class="card order" style="border-left-color:${zc(o.uid)};${o.cancel?'opacity:.5':''}" data-oid="${esc(o.oid)}">
+  return `<div class="card order" style="border-left-color:${zc(o.uid)};${o.cancel?'opacity:.5':''}" data-oid="${esc(ky(o))}">
     <div style="display:flex;align-items:center;flex-wrap:wrap;gap:4px">
       ${o.no!=null?`<span class="no">${o.no}</span>`:''}<b style="font-size:22px">${esc(o.uid)}</b>&nbsp;${esc(o.name)}
       <span style="margin-left:auto"><span class="st ${ST[s][1]}">${ST[s][0]}</span>${packed?' <span class="st st-ok">已檢查</span>':''}</span></div>
     <div class="muted">單號 ${esc(o.oid)} ・ ${o.items.length} 件${o.partial?' ・ 部分為舊流程入庫':''}${o.notYet?` ・ 籃內還有 ${o.notYet} 件未到貨`:''}</div>
     <div>${o.codes.map(c=>`<span class="codes">${esc(c)}</span>`).join('')}</div>
+    ${(o.split||[]).length?`<div class="warnbox" style="margin:6px 0 0;background:#fef3c7">✂️ <b>拆單</b>：訂單 ${esc(o.oid)} 寄給不同的人，已拆開。這包只裝 <b>${esc(o.name)}</b> 的，${o.split.map(esc).join('、')} 的另外一包、貼自己的託運單</div>`:''}
+    ${o.codeMix?`<div class="warnbox" style="margin:6px 0 0">⚠️ 這包的件託運單號不一樣（${o.codeMix.map(esc).join(' / ')}），會印 ${o.codes.length} 張託運單，請跟廠商確認要用哪一張</div>`:''}
     ${(o.siblings||[]).length?mergeNote(o):''}
     ${o.dup.length?`<div class="warnbox" style="margin:6px 0 0">⚠️ 7-11 單號已經用過：${o.dup.map(d=>`${esc(d.c)}（${esc(d.outName||'')} 單 ${esc(d.no??'')}）`).join('、')}</div>`:''}
     <div class="list" style="margin-top:4px">${o.items.map(it=>`<div class="it"><img src="${esc(it.img)}" loading="lazy" onerror="this.style.visibility='hidden'">
@@ -505,7 +518,7 @@ function orderCard(o,{preview=false,packed=false}={}){
 
 // 同一籃有多張單 → 併成一包，用最上面那張的託運單
 function mergeNote(o){
-  const list=(O||PV).orders, main=list.find(x=>x.oid===(o.mergeInto||o.oid)), subs=list.filter(x=>x.mergeInto===main.oid);
+  const list=(O||PV).orders, main=list.find(x=>ky(x)===(o.mergeInto||ky(o))), subs=list.filter(x=>x.mergeInto===ky(main));
   const no=x=>x.no!=null?`單 ${x.no}（${esc(x.oid)}）`:`單號 ${esc(x.oid)}`;
   return o.mergeInto
     ?`<div class="warnbox" style="margin:6px 0 0;background:#e0e7ff">📦 <b>併單</b>：這張的衣服跟 ${no(main)} 裝同一包，用那張的託運單 <b>${esc(main.codes[0]||'')}</b>，這張的託運單不用貼</div>`
@@ -517,10 +530,12 @@ function showPreview(){
   show('preview');$('#tabs').style.display='none';$('#backBtn').style.display='inline-block';
   $('#title').textContent='出庫預覽';$('#prog').textContent=`${PV.orders.length} 單 / ${PV.rows.length} 件`;
   const dups=PV.orders.filter(o=>o.dup.length&&!o.cancel);
-  $('#pvWarn').innerHTML=(dups.length?`<div class="warnbox">⚠️ 有 ${dups.length} 張單的 7-11 單號之前已經用過，爬蟲可能印不出來，請確認是否要取消。</div>`:'')+sgSkuWarn(PV.orders);
+  const splits=[...new Set(PV.orders.filter(o=>(o.split||[]).length).map(o=>o.oid))], mix=PV.orders.filter(o=>o.codeMix&&!o.cancel);
+  $('#pvWarn').innerHTML=(splits.length?`<div class="warnbox" style="background:#fef3c7">✂️ ${splits.length} 張訂單（${splits.map(esc).join('、')}）寄給不同的人，已依收件人拆成不同包、各用自己的託運單。</div>`:'')+
+    (mix.length?`<div class="warnbox">⚠️ ${mix.length} 包裡的件託運單號不一樣（${mix.map(o=>esc(o.uid+' '+o.name)).join('、')}），會印多張託運單，請跟廠商確認。</div>`:'')+(dups.length?`<div class="warnbox">⚠️ 有 ${dups.length} 張單的 7-11 單號之前已經用過，爬蟲可能印不出來，請確認是否要取消。</div>`:'')+sgSkuWarn(PV.orders);
   $('#pvSum').innerHTML=sumHtml(PV.orders);
   $('#pvOrders').innerHTML=withZones(PV.orders,o=>orderCard(o,{preview:true}));
-  $('#pvOrders').querySelectorAll('[data-act=cancel]').forEach(b=>b.onclick=()=>{const o=PV.orders.find(x=>x.oid===b.closest('.order').dataset.oid);o.cancel=!o.cancel;showPreview()});
+  $('#pvOrders').querySelectorAll('[data-act=cancel]').forEach(b=>b.onclick=()=>{const o=PV.orders.find(x=>ky(x)===b.closest('.order').dataset.oid);o.cancel=!o.cancel;showPreview()});
 }
 
 async function generate(){
@@ -583,7 +598,7 @@ $('#printBtn').onclick=()=>{
   $('#printArea').innerHTML=`<div style="font-size:13px;margin-bottom:4px">${esc(V.name)}出貨單 ${esc(O.name)} ・ ${O.orders.length} 單 ・ 單號 ${O.start}～${O.start+O.orders.length-1}</div>`+
   O.orders.map((x,i)=>(i===0||zn(O.orders[i-1].uid)!==zn(x.uid)?`<div style="font-size:15px;font-weight:800;margin:6px 0 3px;border-bottom:2px solid #000">尾數 ${zn(x.uid)} 區</div>`:'')+`<div class="p-order" style="${x.cancel?'opacity:.4':''}">
     <div class="p-head"><span class="p-no">${x.no}</span><span class="p-uid">${esc(x.uid)}</span><span class="p-name">${esc(x.name)}</span>
-      ${(x.siblings||[]).length?`<span class="p-flag">${x.mergeInto?'併入單 '+(O.orders.find(y=>y.oid===x.mergeInto)||{}).no+'・託運單不用':'併單主單'}</span>`:''}${x.cancel?'<span class="p-flag">取消</span>':['bad','part'].includes(x.status)?`<span class="p-flag">${ST[x.status][0].replace(/^\S+ /,'')}</span>`:''}
+      ${(x.siblings||[]).length?`<span class="p-flag">${x.mergeInto?'併入單 '+(O.orders.find(y=>ky(y)===x.mergeInto)||{}).no+'・託運單不用':'併單主單'}</span>`:''}${(x.split||[]).length?'<span class="p-flag">拆單</span>':''}${x.cancel?'<span class="p-flag">取消</span>':['bad','part'].includes(x.status)?`<span class="p-flag">${ST[x.status][0].replace(/^\S+ /,'')}</span>`:''}
       <span class="p-code">${x.codes.map(esc).join('<br>')}</span></div>
     ${x.items.map(it=>`<div class="p-it"><img src="${esc(it.img)}" onerror="this.style.visibility='hidden'"><span>☐ ${esc(dn(it))}</span>${it.s==='miss'?'<span class="p-flag">未到貨</span>':it.s==='shipped'?'<span class="p-flag">已出過</span>':''}</div>`).join('')}
     ${x.keep.length?`<div class="p-keep"><b>留籃：</b>${x.keep.map(k=>esc(dn(k))).join('　')}</div>`:''}</div>`).join('');
@@ -668,7 +683,7 @@ try{setNum(localStorage.getItem('hml_num')==='1')}catch(e){}
 /* ============ 掃描核對（出庫） ============ */
 const tok=it=>(it.sku.normalize('NFKC').match(/^[A-Za-z0-9\-]+/)||[''])[0].toUpperCase();
 let CK=null;   // 目前核對的主單 oid
-const groupOf=main=>[main,...O.orders.filter(x=>x.mergeInto===main.oid&&!x.cancel)];
+const groupOf=main=>[main,...O.orders.filter(x=>x.mergeInto===ky(main)&&!x.cancel)];
 function matchItems(code){
   const all=[];O.orders.filter(o=>!o.cancel).forEach(o=>o.items.forEach(it=>all.push({it,o})));
   const g=code.match(/^([A-Z0-9]+)-(\d+)-(\d+)$/);
@@ -682,12 +697,12 @@ function matchItems(code){
   return hit;
 }
 function openCheck(oid){
-  const o=O.orders.find(x=>x.oid===oid); CK=(o.mergeInto||o.oid);
+  const o=O.orders.find(x=>ky(x)===oid); CK=(o.mergeInto||ky(o));
   show('check');clearResult();renderCheck();setTimeout(()=>$('#scan').focus(),60);
 }
 function renderCheck(){
   if(!CK||!O) return;
-  const main=O.orders.find(x=>x.oid===CK), grp=groupOf(main), chk=O.checked||{};
+  const main=O.orders.find(x=>ky(x)===CK), grp=groupOf(main), chk=O.checked||{};
   const items=grp.flatMap(o=>o.items.map(it=>({it,o})));
   const done=items.filter(x=>chk[x.it.id]).length;
   $('#ckHead').innerHTML=`<div class="card order" style="border-left-color:${zc(main.uid)}">
@@ -703,7 +718,7 @@ function renderCheck(){
   $('#ckList').querySelectorAll('.it').forEach(el=>el.onclick=async()=>{const id=el.dataset.id;
     if(chk[id]){if(await ask('取消這件的核對？','取消核對'))setChecked(id,false)}
     else if(await ask('吊牌掃不到？確認是這件就手動打勾。','手動確認'))setChecked(id,'manual')});
-  const all=done===items.length, packed=grp.every(x=>O.packed[x.oid]);
+  const all=done===items.length, packed=grp.every(x=>O.packed[ky(x)]);
   $('#ckDone').disabled=!all;$('#ckDone').style.opacity=all?1:.4;
   $('#ckDone').textContent=packed?'已檢查（按這裡取消）':all?'✓ 全部正確，檢查完成':`還有 ${items.length-done} 件沒核對`;
 }
@@ -711,10 +726,10 @@ function setChecked(id,v){
   O.checked=O.checked||{};O.checked[id]=v;
   const b=db.batch(), ref=db.collection(C.out).doc(O.id);
   b.update(ref,new FP('checked',id),v||FV.delete());
-  const main=CK&&O.orders.find(x=>x.oid===CK), grp=main?groupOf(main):[];
+  const main=CK&&O.orders.find(x=>ky(x)===CK), grp=main?groupOf(main):[];
   const items=grp.flatMap(o=>o.items), all=items.length&&items.every(it=>O.checked[it.id]);
-  if(!v&&grp.some(x=>O.packed[x.oid])){grp.forEach(x=>{O.packed[x.oid]=false;b.update(ref,new FP('packed',x.oid),false)})}   // 取消一件 → 這單改回未檢查
-  if(v&&all&&!grp.every(x=>O.packed[x.oid])){grp.forEach(x=>{O.packed[x.oid]=true;b.update(ref,new FP('packed',x.oid),true)});autoDone(main)}
+  if(!v&&grp.some(x=>O.packed[ky(x)])){grp.forEach(x=>{O.packed[ky(x)]=false;b.update(ref,new FP('packed',ky(x)),false)})}   // 取消一件 → 這單改回未檢查
+  if(v&&all&&!grp.every(x=>O.packed[ky(x)])){grp.forEach(x=>{O.packed[ky(x)]=true;b.update(ref,new FP('packed',ky(x)),true)});autoDone(main)}
   b.commit().catch(e=>toast('同步失敗：'+e.message,4000));
   renderCheck();
 }
@@ -722,13 +737,13 @@ function setChecked(id,v){
 function autoDone(main){
   const r=$('#result');r.className='';r.style.display='block';r.style.background='var(--ok)';clearTimeout(r._h);
   r.innerHTML=`<div class="nm">✅ 單 ${main.no} 檢查完成</div><div class="meta">${esc(main.uid)} ${esc(main.name)}・自動回到訂單清單</div>`;
-  setTimeout(()=>{if(CK!==main.oid)return;clearResult();CK=null;$('#find').value='';show('orders');renderOut();window.scrollTo({top:0});setTimeout(()=>$('#find').focus(),80)},1200);
+  setTimeout(()=>{if(CK!==ky(main))return;clearResult();CK=null;$('#find').value='';show('orders');renderOut();window.scrollTo({top:0});setTimeout(()=>$('#find').focus(),80)},1200);
 }
 function onScan(raw){
   if(typeof hideSugg==='function')hideSugg();
   const code=normCode(raw); $('#scan').value=''; if(!code) return;
-  const main=O.orders.find(x=>x.oid===CK), grp=groupOf(main), inGrp=new Set(grp.map(x=>x.oid)), chk=O.checked||{};
-  const c=matchItems(code), mine=c.filter(x=>inGrp.has(x.o.oid)), open=mine.filter(x=>!chk[x.it.id]);
+  const main=O.orders.find(x=>ky(x)===CK), grp=groupOf(main), inGrp=new Set(grp.map(ky)), chk=O.checked||{};
+  const c=matchItems(code), mine=c.filter(x=>inGrp.has(ky(x.o))), open=mine.filter(x=>!chk[x.it.id]);
   if(open.length){const wasDone=false;setChecked(open[0].it.id,true);beep(true);if(!CK||$('#result').innerHTML.includes('檢查完成'))return;
     const r=$('#result');r.className='';r.style.display='block';r.style.background='var(--ok)';
     r.innerHTML=`<div class="nm">✓ 正確</div><div class="meta">${esc(open[0].it.sku)}</div>`;clearTimeout(r._h);r._h=setTimeout(clearResult,1500);return}
@@ -742,7 +757,7 @@ function clearResult(){$('#result').style.display='none'}
 $('#scan').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();onScan($('#scan').value)}});
 function autoCount(v){
   if(!CK) return {n:0};
-  const main=O.orders.find(x=>x.oid===CK), chk=O.checked||{};
+  const main=O.orders.find(x=>ky(x)===CK), chk=O.checked||{};
   const its=groupOf(main).flatMap(o=>o.items).filter(it=>!chk[it.id]);
   const z=its.filter(it=>{const k=parseKey(it.img),t=tok(it);return k.src==='zozo'&&((k.prod&&k.prod.slice(-6)===v)||(/^\d{6,}$/.test(t)&&t.slice(-6)===v))});
   const longer=its.some(it=>{const k=parseKey(it.img),t=tok(it);return k.src!=='zozo'&&((k.prod.length>6&&k.prod.startsWith(v))||(t.length>6&&t.startsWith(v)))});
@@ -770,7 +785,7 @@ $('#scan').addEventListener('input',()=>{
 $('#scan').addEventListener('keydown',e=>{if(e.key==='Enter'){clearTimeout(autoT);setHint('')}});
 function suggSource(){
   if(!CK||!O) return [];
-  const main=O.orders.find(x=>x.oid===CK), chk=O.checked||{}, grp=groupOf(main);
+  const main=O.orders.find(x=>ky(x)===CK), chk=O.checked||{}, grp=groupOf(main);
   return grp.flatMap(o=>o.items.filter(it=>!chk[it.id]).map(it=>Object.assign(it,{uid:o.uid,name:o.name,pref:1,sub:grp.length>1?'單 '+o.no:'',size:(it.sku.normalize('NFKC').match(/(?:有庫存|庫存緊張|預約)\/?(.*)$/)||['',''])[1]})));
 }
 function suggPick(it){setChecked(it.id,true);beep(true);if($('#result').innerHTML.includes('檢查完成'))return;const r=$('#result');r.className='';r.style.display='block';r.style.background='var(--ok)';
@@ -820,10 +835,10 @@ $('#scan').addEventListener('input',renderSugg);
 
 
 $('#ckBack').onclick=()=>{CK=null;show('orders');renderOut()};
-$('#ckDone').onclick=async()=>{const main=O.orders.find(x=>x.oid===CK),grp=groupOf(main),packed=grp.every(x=>O.packed[x.oid]);
-  const upd={};grp.forEach(x=>upd['packed.'+x.oid]=!packed);
+$('#ckDone').onclick=async()=>{const main=O.orders.find(x=>ky(x)===CK),grp=groupOf(main),packed=grp.every(x=>O.packed[ky(x)]);
+  const upd={};grp.forEach(x=>upd['packed.'+ky(x)]=!packed);
   // FieldPath 安全寫法
-  const b=db.batch();grp.forEach(x=>b.update(db.collection(C.out).doc(O.id),new FP('packed',x.oid),!packed));await b.commit().catch(e=>toast(e.message));
+  const b=db.batch();grp.forEach(x=>b.update(db.collection(C.out).doc(O.id),new FP('packed',ky(x)),!packed));await b.commit().catch(e=>toast(e.message));
   if(!packed){toast(`單 ${main.no} 檢查完成`);CK=null;$('#find').value='';show('orders');renderOut()}};
 
 /* ============ 出庫清單 / 開啟 ============ */
@@ -868,7 +883,7 @@ async function autoClean(docs){
 }
 document.getElementById('toggleClosed').onclick=e=>{e.preventDefault();showClosed=!showClosed;showList()};
 document.getElementById('closeOutBtn').onclick=async()=>{
-  const on=!O.closed, act=O.orders.filter(o=>!o.cancel), left=act.filter(o=>!O.packed[o.oid]).length;
+  const on=!O.closed, act=O.orders.filter(o=>!o.cancel), left=act.filter(o=>!O.packed[ky(o)]).length;
   if(!(await ask(on?`把 ${O.name} 結案？`+(left&&!O.void?`\n\n⚠️ 還有 ${left} 張單沒檢查。`:'')+
     (O.void||O.purged?'':`\n\n🧹 結案會刪掉這次出貨的件在入庫的紀錄（配籃、例外照片等），刪了就不能作廢。`)+`\n\n出庫紀錄保留 30 天（可重新下載檔案、檢查 7-11 單號重複），之後自動刪除。`:`重新開啟 ${O.name}？`,on?'結案':'重新開啟')))return;
   if(on&&!O.void&&!O.purged){toast('清理入庫紀錄中…',10000);
@@ -908,22 +923,22 @@ function renderOut(){
   ['#dlMain','#dlSG','#printBtn','#voidBtn'].forEach(sel=>{$(sel).disabled=isVoid;$(sel).style.opacity=isVoid?.4:1});
   if(O.purged){$('#voidBtn').disabled=true;$('#voidBtn').style.opacity=.4}
   $('#voidCard').querySelector('h3').textContent=isVoid?`已作廢（${O.voidBy||''} ${O.voidAt?new Date(O.voidAt).toLocaleString('zh-TW'):''}）`:'作廢這次出庫';
-  const act=O.orders.filter(o=>!o.cancel), p=act.filter(o=>O.packed[o.oid]).length;
+  const act=O.orders.filter(o=>!o.cancel), p=act.filter(o=>O.packed[ky(o)]).length;
   $('#title').textContent=V.name+O.name+(O.closed?'（已結案）':'');$('#prog').textContent=`檢查 ${p}/${act.length}`;
   $('#closeTitle').textContent=O.closed?'已結案':'結案';$('#closeOutBtn').textContent=O.closed?'重新開啟':'結案';
   $('#odSum').innerHTML=(isVoid?'<div class="warnbox" style="grid-column:1/-1">⚠️ 這次出庫已作廢，請不要照這份出貨</div>':'')+(sgSkuList(O.orders).length?`<div style="grid-column:1/-1">${sgSkuWarn(O.orders)}</div>`:'')+sumHtml(O.orders);
   const F=[['all','全部狀態'],['todo','未檢查'],['done','已檢查'],['bad','🔴 不能出'],['part','🟡 部分出'],['none','⚪ 無紀錄']];
   $('#stSel').innerHTML=F.map(([k,t])=>`<option value="${k}" ${filt===k?'selected':''}>${t}</option>`).join('');
   const zones=[...new Set(O.orders.map(o=>zn(o.uid)))].sort();
-  $('#zoneSel').innerHTML=`<option value="ALL">全部區</option>`+zones.map(z=>{const ls=O.orders.filter(o=>zn(o.uid)===z&&!o.cancel),d=ls.filter(o=>O.packed[o.oid]).length;
+  $('#zoneSel').innerHTML=`<option value="ALL">全部區</option>`+zones.map(z=>{const ls=O.orders.filter(o=>zn(o.uid)===z&&!o.cancel),d=ls.filter(o=>O.packed[ky(o)]).length;
     return `<option value="${z}" ${zf===z?'selected':''}>尾數 ${z} 區（${d}/${ls.length}）</option>`}).join('');
   const q=$('#find').value.trim();
   let list=O.orders;
   if(q) list=list.filter(o=>o.uid===q||o.oid===q||String(o.no)===q||o.uid.endsWith(q));
-  else list=list.filter(o=>(zf==='ALL'||zn(o.uid)===zf)&&(filt==='all'||(filt==='todo'&&!o.cancel&&!O.packed[o.oid])||(filt==='done'&&O.packed[o.oid])||o.status===filt));
-  const isDone=o=>!o.cancel&&(O.packed[o.oid]||(o.mergeInto&&O.packed[o.mergeInto]));
+  else list=list.filter(o=>(zf==='ALL'||zn(o.uid)===zf)&&(filt==='all'||(filt==='todo'&&!o.cancel&&!O.packed[ky(o)])||(filt==='done'&&O.packed[ky(o)])||o.status===filt));
+  const isDone=o=>!o.cancel&&(O.packed[ky(o)]||(o.mergeInto&&O.packed[o.mergeInto]));
   const todo=list.filter(o=>!isDone(o)), dn_=list.filter(isDone);
-  const mini=o=>`<div class="card order" data-oid="${esc(o.oid)}" style="border-left-color:${zc(o.uid)};padding:8px 12px;opacity:.8;display:flex;align-items:center;gap:8px">
+  const mini=o=>`<div class="card order" data-oid="${esc(ky(o))}" style="border-left-color:${zc(o.uid)};padding:8px 12px;opacity:.8;display:flex;align-items:center;gap:8px">
     <b style="font-size:18px">${o.no}</b><b>${esc(o.uid)}</b><span style="flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${esc(o.name)}${o.mergeInto?' <span class="muted">（併單）</span>':''}</span>
     <span class="st st-ok">已檢查</span>${o.mergeInto?'':'<button class="btn gray" data-act="check" style="padding:6px 10px;font-size:14px">查看</button>'}</div>`;
   $('#odList').innerHTML=(withZones(todo,o=>orderCard(o,{packed:false}))||(dn_.length?'<div class="empty">這裡的單都檢查完了 ✅</div>':''))+
@@ -938,8 +953,12 @@ function renderOut(){
   if(bad.length){lines.push('','■ 有件未到貨 / 已出過：');bad.forEach(o=>lines.push(`・${o.no}｜${o.uid} ${o.name}｜`+o.items.filter(i=>i.s==='miss'||i.s==='shipped').map(i=>i.sku+(i.s==='shipped'?'（已出過）':'')).join('、')))}
   if(dup.length){lines.push('','■ 7-11 單號重複：');dup.forEach(o=>lines.push(`・${o.no}｜${o.uid} ${o.name}｜${o.dup.map(d=>d.c).join('、')}`))}
   const mains=act.filter(o=>(o.siblings||[]).length&&!o.mergeInto);
-  if(mains.length){lines.push('','■ 併單（同一位客人多張單，合併一包）：');mains.forEach(m=>{const subs=act.filter(x=>x.mergeInto===m.oid);
+  if(mains.length){lines.push('','■ 併單（同一位客人多張單，合併一包）：');mains.forEach(m=>{const subs=act.filter(x=>x.mergeInto===ky(m));
     lines.push(`・${m.uid} ${m.name}｜單號 ${[m,...subs].map(x=>x.oid).join(' + ')}｜託運單 ${m.codes[0]||''}`+(subs.length?`（未使用：${subs.map(x=>x.codes.join('、')).join('、')}）`:''))})}
+  const sp=act.filter(o=>(o.split||[]).length);
+  if(sp.length){lines.push('','■ 拆單（同一張訂單寄給不同的人，分開寄）：');sp.forEach(o=>lines.push(`・${o.no}｜${o.uid} ${o.name}｜單號 ${o.oid}｜託運單 ${o.codes.join('、')}`))}
+  const mx=act.filter(o=>o.codeMix);
+  if(mx.length){lines.push('','■ 同一包託運單號不一樣（請確認）：');mx.forEach(o=>lines.push(`・${o.no}｜${o.uid} ${o.name}｜${o.codeMix.join(' / ')}`))}
   const cancel=O.orders.filter(o=>o.cancel);
   if(cancel.length){lines.push('','■ 取消：');cancel.forEach(o=>lines.push(`・${o.no}｜${o.uid} ${o.name}｜單號 ${o.oid}`))}
   if(lines.length===1) lines.push('全部正常。');
@@ -973,7 +992,7 @@ $('#voidBtn').onclick=async()=>{
 $('#stSel').onchange=e=>{filt=e.target.value;renderOut()};
 $('#zoneSel').onchange=e=>{zf=e.target.value;renderOut()};
 $('#find').addEventListener('keydown',e=>{if(e.key!=='Enter')return;const q=$('#find').value.trim();
-  const hit=[...new Set(O.orders.filter(o=>!o.cancel&&(o.uid===q||String(o.no)===q||o.oid===q)).map(o=>o.mergeInto||o.oid))];if(hit.length===1)openCheck(hit[0])});
+  const hit=[...new Set(O.orders.filter(o=>!o.cancel&&(o.uid===q||String(o.no)===q||o.oid===q)).map(o=>o.mergeInto||ky(o)))];if(hit.length===1)openCheck(hit[0])});
 $('#copyRep').onclick=async()=>{try{await navigator.clipboard.writeText($('#repText').textContent);toast('已複製')}catch(e){toast('複製失敗，請長按手動複製')}};
 
 $('#upFile').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)startPreview(f)};
