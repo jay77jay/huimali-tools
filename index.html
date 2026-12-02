@@ -982,7 +982,7 @@ async function syncIndex(){   // 把入庫批次的每一件建成 huimali_items
   for(const bd of qs.docs.filter(d=>d.data().indexed!==2)){
     const ld=await db.collection(C.lines).doc(bd.id).get(); if(!ld.exists) continue;
     for(const part of chunk(ld.data().lines,400)){const b=db.batch();
-      part.forEach(l=>b.set(db.collection(C.items).doc(l.id),{v:vOf(bd.data()),uid:l.uid,sku:l.sku,alt:l.alt||[],img:l.img,bid:bd.id,box:l.box,qty:l.qty},{merge:true}));await b.commit()}
+      part.forEach(l=>b.set(db.collection(C.items).doc(l.id),{v:vOf(bd.data()),uid:l.uid,sku:l.sku,alt:l.alt||[],img:l.img,bid:bd.id,box:l.box,qty:l.qty,vn:l.vn||''},{merge:true}));await b.commit()}
     await db.collection(C.batches).doc(bd.id).update({indexed:2});
   }
 }

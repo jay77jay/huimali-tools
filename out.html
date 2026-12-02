@@ -349,7 +349,7 @@ async function syncIndex(){
     for(const part of chunk(lines,400)){
       const b=db.batch();
       // merge：不覆蓋已出庫的標記
-      part.forEach(l=>b.set(db.collection(C.items).doc(l.id),{v:vOf(bd.data()),uid:l.uid,sku:l.sku,alt:l.alt||[],img:l.img,bid:bd.id,box:l.box,qty:l.qty},{merge:true}));
+      part.forEach(l=>b.set(db.collection(C.items).doc(l.id),{v:vOf(bd.data()),uid:l.uid,sku:l.sku,alt:l.alt||[],img:l.img,bid:bd.id,box:l.box,qty:l.qty,vn:l.vn||''},{merge:true}));
       await b.commit();
     }
     await db.collection(C.batches).doc(bd.id).update({indexed:2});
@@ -416,21 +416,37 @@ $('#lkGo').onclick=async()=>{
    SG出 要用同一個編號才扣得到庫存。依 id 找：SG 入庫檔下載紀錄 > 入庫單目前的編號 */
 const cleanSG=s=>String(s??'').replace(/[\r\n]/g,'').trim().replace(/\s*(?:->|－>|-＞|－＞|→|=>).*$/s,'').trim();   // 廠商「->備註」不屬於品名
 async function fixSku(orders){
-  const its=orders.flatMap(o=>o.items);
+  const its=orders.flatMap(o=>[...o.items,...(o.keep||[])]);
   const docs=await Promise.all(its.map(it=>db.collection(C.items).doc(it.id).get()));
   const idx={};docs.forEach(d=>{if(d.exists&&vOf(d.data())===VID)idx[d.id]=d.data()});
   const sgSku={};
   await Promise.all([...new Set(Object.values(idx).map(x=>x.bid))].map(async b=>{
     const q=await db.collection(C.sgx).where('bid','==',b).get();
     q.docs.map(d=>d.data()).filter(x=>!x.void).sort((a,b)=>a.at-b.at).forEach(x=>(x.items||[]).forEach(i=>{if(i.sku)sgSku[i.id]=i.sku}))}));
+  // 入庫單目前的內容（索引只在第一次建，之後廠商補的備註不一定在索引裡 → 直接讀批次）
+  const cur={};
+  await Promise.all([...new Set(Object.values(idx).map(x=>x.bid))].map(async b=>{
+    const d=await db.collection(C.lines).doc(b).get();((d.data()||{}).lines||[]).forEach(l=>{if(idx[l.id])cur[l.id]=l})}));
   let n=0;
-  its.forEach(it=>{const x=idx[it.id];if(!x)return;const want=cleanSG(sgSku[it.id]||x.sku);
-    if(want&&want!==cleanSG(it.sku)){if(it.sgSku!==want){it.sgSku=want;n++}}else if(it.sgSku){delete it.sgSku;n++}});
+  its.forEach(it=>{const x=cur[it.id]||idx[it.id];if(!x)return;const want=cleanSG(sgSku[it.id]||x.sku);
+    if(want&&want!==cleanSG(it.sku)){if(it.sgSku!==want){it.sgSku=want;n++}}else if(it.sgSku){delete it.sgSku;n++}
+    n+=setInInfo(it,x)});
   return n;
 }
 const sgSkuList=orders=>orders.filter(o=>!o.cancel).flatMap(o=>o.items.filter(it=>it.sgSku).map(it=>({o,it})));
 const sgSkuWarn=orders=>{const L=sgSkuList(orders);return L.length?`<div class="warnbox">ℹ️ ${L.length} 件的商品編號，出庫單跟入庫時不一樣（廠商有修正入庫單）。<b>SG出 已自動改用入庫時的編號</b>，SG 才扣得到庫存：<br>`+
   L.map(({o,it})=>`・${o.no?`單 ${o.no} `:''}${esc(o.uid)} ${esc(o.name||'')}：${esc(cleanSG(it.sku).slice(0,30))} → <b>${esc(it.sgSku.slice(0,40))}</b>`).join('<br>')+'</div>':''};
+/* 廠商補的核對資訊（例如福袋的注文番號）有兩種寫法：
+   直接改入庫單品名（沒有 ->）→ inSku＝入庫目前的品名；用「->」寫備註 → vn。
+   出庫單還是廠商系統的原品名，所以兩個都帶過來給出庫畫面、檢查、列印看 */
+function setInInfo(it,x){
+  let n=0;const a=cleanSG(x.sku),vn=String(x.vn||'').trim();
+  const inSku=a&&a!==cleanSG(it.sku)?a:'';
+  if((it.inSku||'')!==inSku){if(inSku)it.inSku=inSku;else delete it.inSku;n++}
+  const vnShow=vn&&!String(it.sku||'').includes(vn)?vn:'';   // 出庫單品名本身已經帶「->備註」就不重複顯示
+  if((it.vn||'')!==vnShow){if(vnShow)it.vn=vnShow;else delete it.vn;n++}
+  return n;
+}
 /* ============ 對照入庫，判斷每張單的狀態 ============ */
 async function buildPreview(file){
   toast('同步入庫資料…',8000);
@@ -477,7 +493,7 @@ async function buildPreview(file){
       if(x.shipped){it.s='shipped';it.outName=x.outName||'';shipped++;return}
       if(got(x)){it.s='ok';it.box=x.box}else{it.s='miss';it.box=x.box;miss++}});
     // 籃子裡還有、但這次不出的件
-    o.keep=(byUid[o.uid]||[]).filter(x=>!dispatchIds.has(x.id)&&!x.shipped&&got(x)).map(x=>({id:x.id,sku:x.sku,alt:x.alt||[],img:x.img,box:x.box}));
+    o.keep=(byUid[o.uid]||[]).filter(x=>!dispatchIds.has(x.id)&&!x.shipped&&got(x)).map(x=>({id:x.id,sku:x.sku,alt:x.alt||[],img:x.img,box:x.box,...(x.vn?{vn:x.vn}:{})}));
     o.notYet=(byUid[o.uid]||[]).filter(x=>!dispatchIds.has(x.id)&&!x.shipped&&!got(x)).length;
     o.dup=o.codes.filter(c=>used[c]).map(c=>({c,...used[c]}));
     o.siblings=byU[mk(o)].filter(x=>x!==ky(o));
@@ -693,7 +709,7 @@ function matchItems(code){
     if(k.src==='dotst'&&k.prod===code) return true;
     if(/^\d{6,9}$/.test(code)&&k.src==='zozo'&&(k.prod===code||(k.prod&&k.prod.slice(-6)===code.slice(-6))||(/^\d{6,}$/.test(t)&&t.slice(-6)===code.slice(-6)))) return true;
     return false});
-  if(!hit.length&&code.length>=5) hit=all.filter(({it})=>it.sku.normalize('NFKC').toUpperCase().includes(code));
+  if(!hit.length&&code.length>=5) hit=all.filter(({it})=>[it.sku,it.inSku,it.vn].some(s=>String(s||'').normalize('NFKC').toUpperCase().includes(code)));
   return hit;
 }
 function openCheck(oid){
@@ -794,7 +810,7 @@ function suggPick(it){setChecked(it.id,true);beep(true);if($('#result').innerHTM
 /* ================= 輸入時即時列出候選（模糊比對） =================
    打前幾碼就列出可能的商品：編號開頭符合的排前面，包含的排後面；點一下就配 */
 // 顯示用名稱：uniqlo 的 itemNoComplete 其他編號用括弧附在後面（吊牌常印這些號碼）
-const dn=o=>o.sku+(o.alt&&o.alt.length?`（${o.alt.join('/')}）`:'');
+const dn=o=>o.sku+(o.alt&&o.alt.length?`（${o.alt.join('/')}）`:'')+(o.inSku?`〔入庫單：${o.inSku}〕`:'')+(o.vn?`【廠商：${o.vn}】`:'');   // inSku/vn：廠商在入庫單補的資訊
 const altOf=s=>[...new Set(String(s||'').split('|').slice(1).map(x=>x.trim()).filter(x=>/^\d{5,}$/.test(x)))];
 const nrm=s=>String(s||'').normalize('NFKC').toUpperCase().replace(/[^A-Z0-9]/g,'');
 function keysOf(c){
@@ -803,6 +819,7 @@ function keysOf(c){
   if(k.src==='zozo'){if(k.prod)ks.add(k.prod.slice(-6));if(/^\d{6,}$/.test(t))ks.add(t.slice(-6))}
   if(/^E\d+-/.test(c.sku)) ks.add(nrm(c.sku.split('-')[0]).slice(1));      // uniqlo：E480740 → 480740
   (c.alt||[]).forEach(a=>ks.add(a));
+  [c.sku,c.inSku,c.vn].forEach(s=>(String(s||'').normalize('NFKC').match(/\d{6,}/g)||[]).forEach(d=>ks.add(d)));   // 廠商補的核對編號（注文番號等）
   ks.delete('');return c._k={keys:[...ks],full:nrm(c.sku.split('/')[0])};
 }
 function suggest(q){
