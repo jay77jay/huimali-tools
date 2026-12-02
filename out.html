@@ -224,6 +224,13 @@
       <button class="btn big" id="dlSG" style="margin-top:8px">下載 SG 出庫上傳檔</button>
       <button class="btn gray big" id="printBtn" style="margin-top:8px">🖨 列印出貨單（新版）</button>
     </div>
+    <div class="card" id="reCard">
+      <h3 style="margin-top:0">用新出庫單更新品名</h3>
+      <p class="muted" style="margin:0 0 8px">廠商出庫後才補資訊（例如福袋補注文番號）、重給出庫單時使用。只會把新出庫單的品名補上去，<b>單號、託運單、已檢查的單都不會動</b>。補上的號碼可以直接掃描、搜尋。</p>
+      <button class="btn" id="reFileBtn">上傳新出庫單</button>
+      <button class="btn gray" id="reLinkBtn" style="margin-top:8px">🔗 貼上 Google 試算表連結</button>
+      <input type="file" id="reFile" accept=".xlsx,.xls" style="display:none">
+    </div>
     <div class="card">
       <h3 style="margin-top:0" id="closeTitle">結案</h3>
       <p class="muted" style="margin:0 0 8px">出完、檢查完就結案，清單會比較乾淨。結案後不會出現在清單上，按清單下方「顯示已結案」可以找回、重新開啟。資料都會保留。</p>
@@ -391,7 +398,8 @@ async function readBook(file){
   return XLSX.read(buf,{type:'array'});
 }
 /* ============ Google 試算表連結 → 當成出庫單 ============ */
-function openLink(){$('#lkUrl').value='';$('#lkMsg').textContent='';$('#mLink').classList.add('on');setTimeout(()=>$('#lkUrl').focus(),80)}
+let LINK_MODE='new';   // new＝新出庫；upd＝用新出庫單更新已產生的出庫
+function openLink(mode='new'){LINK_MODE=mode;$('#lkUrl').value='';$('#lkMsg').textContent='';$('#mLink').classList.add('on');setTimeout(()=>$('#lkUrl').focus(),80)}
 $('#lkCancel').onclick=()=>close('#mLink');
 async function readSheetLink(url,name){
   const id=(url.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/)||[])[1];
@@ -407,7 +415,7 @@ async function readSheetLink(url,name){
 $('#lkGo').onclick=async()=>{
   $('#lkMsg').textContent='讀取中…';
   try{const d=new Date(),f=await readSheetLink($('#lkUrl').value.trim(),`出庫單${d.getMonth()+1}${String(d.getDate()).padStart(2,'0')}`);
-    parseDispatch(f.wb);close('#mLink');startPreview(f)}
+    parseDispatch(f.wb);close('#mLink');if(LINK_MODE==='upd')applyReissue(f);else startPreview(f)}
   catch(e){$('#lkMsg').textContent='⚠️ '+e.message}
 };
 
@@ -447,7 +455,48 @@ function setInInfo(it,x){
   if((it.vn||'')!==vnShow){if(vnShow)it.vn=vnShow;else delete it.vn;n++}
   return n;
 }
-/* ============ 對照入庫，判斷每張單的狀態 ============ */
+/* ============ 福袋注文番號 ============
+   福袋要靠注文番號核對。出庫單品名後面沒有號碼（也沒寫「不需確認」）就提醒先跟廠商要新出庫單 */
+const wsp=s=>String(s||'').normalize('NFKC').replace(/\s+/g,' ').trim();
+// 新出庫單品名比原本多出來的部分（通常就是注文番號）；不是接在後面就整個顯示
+const reDiff=(a,b)=>{a=wsp(a);b=wsp(b);return b.startsWith(a)&&b.length>a.length?b.slice(a.length).trim():b};
+const itTexts=it=>[it.sku,it.inSku,it.vn,it.reSku].map(x=>String(x||''));
+const isBag=it=>itTexts(it).some(t=>/セット|福袋|ハッピーバッグ/.test(t.normalize('NFKC')));
+const noCheck=it=>itTexts(it).some(t=>/不需(要)?(確認|核對)|直接出貨/.test(t));
+const hasNum=it=>itTexts(it).some(t=>/\d{6,}/.test(t.normalize('NFKC').replace(/^[A-Za-z0-9\-]+/,'')));   // 開頭的商品編號不算
+const bagMiss=(orders,skip=()=>false)=>orders.filter(o=>!o.cancel&&!skip(o)).flatMap(o=>o.items.filter(it=>isBag(it)&&!hasNum(it)&&!noCheck(it)).map(it=>({o,it})));
+const bagWarn=(L,tail)=>L.length?`<div class="warnbox">⚠️ <b>${L.length} 件福袋沒有注文番號</b>，核對時會對不到：<br>`+
+  L.map(({o,it})=>`・${o.no!=null?`單 ${o.no} `:''}${esc(o.uid)} ${esc(o.name||'')}：${esc(wsp(it.sku).slice(0,40))}`).join('<br>')+`<br>${tail}</div>`:'';
+const noCheckTag=it=>noCheck(it)?' <span class="st" style="background:#fde68a;color:#92400e">⚠️ 廠商註明不需核對注文番號，確認後手動打勾</span>':'';
+
+/* ============ 用新出庫單更新已產生的出庫 ============
+   只補品名（存在 reSku，原品名、單號、託運單、已檢查都不動）。用每一件的 id 對 */
+async function applyReissue(file){
+  if(!O||O.void) return toast('這次出庫已作廢，不能更新');
+  let rows;try{rows=parseDispatch(await readBook(file))}catch(e){return toast('讀取失敗：'+e.message,5000)}
+  const byId={};rows.forEach(r=>byId[r.id]=r);
+  const oo=JSON.parse(JSON.stringify(O.orders,(k,v)=>k==='_k'?undefined:v)), chk=O.checked||{};
+  const ch=[],seen=new Set();
+  oo.forEach(o=>o.items.forEach(it=>{const r=byId[it.id];if(!r)return;seen.add(it.id);
+    const want=wsp(r.sku)!==wsp(it.sku)?r.sku.trim():'';
+    if((it.reSku||'')!==want){if(want)it.reSku=want;else delete it.reSku;ch.push({o,it,want})}}));
+  const extra=rows.filter(r=>!seen.has(r.id));
+  const missing=oo.filter(o=>!o.cancel).flatMap(o=>o.items.filter(it=>!byId[it.id]).map(it=>({o,it})));
+  const who=({o})=>`單 ${o.no} ${o.uid} ${o.name}`;
+  const msg=[ch.length?`更新 ${ch.length} 件品名：`:'品名都一樣，沒有要更新的。',
+    ...ch.map(x=>`・${who(x)}：${x.want?reDiff(x.it.sku,x.want).slice(0,40):'（還原成原品名）'}${chk[x.it.id]?'　⚠️ 這件已核對，保留':''}`),
+    ...(extra.length?['',`⚠️ 新出庫單多了 ${extra.length} 件（這次出庫沒有，不會加進來）：`,...extra.slice(0,10).map(r=>`・${r.uid} ${r.name}：${wsp(r.sku).slice(0,30)}`)]:[]),
+    ...(missing.length?['',`⚠️ 新出庫單少了 ${missing.length} 件（這次出庫有，不會刪掉）：`,...missing.slice(0,10).map(x=>`・${who(x)}：${wsp(x.it.sku).slice(0,30)}`)]:[])];
+  if(!ch.length) return ask(msg.join('\n'),'好',true);
+  if(!(await ask(msg.join('\n'),'更新'))) return;
+  await db.collection(C.out).doc(O.id).update({orders:oo,reissue:FV.arrayUnion({file:file.name,at:Date.now(),by:me(),n:ch.length})});
+  toast(`已更新 ${ch.length} 件品名`,3000);
+}
+$('#reFileBtn').onclick=()=>$('#reFile').click();
+$('#reFile').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)applyReissue(f).catch(err=>toast('更新失敗：'+err.message,5000))};
+$('#reLinkBtn').onclick=()=>openLink('upd');
+
+/* ============ 對照入庫，判斷每張單的狀態 ============
 async function buildPreview(file){
   toast('同步入庫資料…',8000);
   await syncIndex();
@@ -524,7 +573,7 @@ function orderCard(o,{preview=false,packed=false}={}){
     ${(o.siblings||[]).length?mergeNote(o):''}
     ${o.dup.length?`<div class="warnbox" style="margin:6px 0 0">⚠️ 7-11 單號已經用過：${o.dup.map(d=>`${esc(d.c)}（${esc(d.outName||'')} 單 ${esc(d.no??'')}）`).join('、')}</div>`:''}
     <div class="list" style="margin-top:4px">${o.items.map(it=>`<div class="it"><img src="${esc(it.img)}" loading="lazy" onerror="this.style.visibility='hidden'">
-      <div class="tx">${esc(dn(it))} ${itemTag(it)}${it.box?`<br><span class="muted">${esc(it.box)}</span>`:''}</div></div>`).join('')}</div>
+      <div class="tx">${esc(dn(it))} ${itemTag(it)}${noCheckTag(it)}${it.box?`<br><span class="muted">${esc(it.box)}</span>`:''}</div></div>`).join('')}</div>
     ${o.keep.length?`<div class="keep"><b>留在籃子（這次不出）${o.keep.length} 件：</b><div class="list">${o.keep.map(k=>`<div class="it"><img src="${esc(k.img)}" loading="lazy" onerror="this.style.visibility='hidden'"><div class="tx">${esc(dn(k))}</div></div>`).join('')}</div></div>`:''}
     <div class="row" style="margin-top:8px;display:flex;gap:8px">
       ${preview?`<button class="btn ${o.cancel?'ok':'gray'}" data-act="cancel">${o.cancel?'恢復出貨':'取消（不出）'}</button>`
@@ -548,7 +597,8 @@ function showPreview(){
   const dups=PV.orders.filter(o=>o.dup.length&&!o.cancel);
   const splits=[...new Set(PV.orders.filter(o=>(o.split||[]).length).map(o=>o.oid))], mix=PV.orders.filter(o=>o.codeMix&&!o.cancel);
   $('#pvWarn').innerHTML=(splits.length?`<div class="warnbox" style="background:#fef3c7">✂️ ${splits.length} 張訂單（${splits.map(esc).join('、')}）寄給不同的人，已依收件人拆成不同包、各用自己的託運單。</div>`:'')+
-    (mix.length?`<div class="warnbox">⚠️ ${mix.length} 包裡的件託運單號不一樣（${mix.map(o=>esc(o.uid+' '+o.name)).join('、')}），會印多張託運單，請跟廠商確認。</div>`:'')+(dups.length?`<div class="warnbox">⚠️ 有 ${dups.length} 張單的 7-11 單號之前已經用過，爬蟲可能印不出來，請確認是否要取消。</div>`:'')+sgSkuWarn(PV.orders);
+    (mix.length?`<div class="warnbox">⚠️ ${mix.length} 包裡的件託運單號不一樣（${mix.map(o=>esc(o.uid+' '+o.name)).join('、')}），會印多張託運單，請跟廠商確認。</div>`:'')+(dups.length?`<div class="warnbox">⚠️ 有 ${dups.length} 張單的 7-11 單號之前已經用過，爬蟲可能印不出來，請確認是否要取消。</div>`:'')+sgSkuWarn(PV.orders)+
+    bagWarn(bagMiss(PV.orders),'建議先跟廠商要補上注文番號的新出庫單再產生（只是提醒，一樣可以產生；產生後也可以在「檔案」用新出庫單更新品名）。');
   $('#pvSum').innerHTML=sumHtml(PV.orders);
   $('#pvOrders').innerHTML=withZones(PV.orders,o=>orderCard(o,{preview:true}));
   $('#pvOrders').querySelectorAll('[data-act=cancel]').forEach(b=>b.onclick=()=>{const o=PV.orders.find(x=>ky(x)===b.closest('.order').dataset.oid);o.cancel=!o.cancel;showPreview()});
@@ -709,7 +759,7 @@ function matchItems(code){
     if(k.src==='dotst'&&k.prod===code) return true;
     if(/^\d{6,9}$/.test(code)&&k.src==='zozo'&&(k.prod===code||(k.prod&&k.prod.slice(-6)===code.slice(-6))||(/^\d{6,}$/.test(t)&&t.slice(-6)===code.slice(-6)))) return true;
     return false});
-  if(!hit.length&&code.length>=5) hit=all.filter(({it})=>[it.sku,it.inSku,it.vn].some(s=>String(s||'').normalize('NFKC').toUpperCase().includes(code)));
+  if(!hit.length&&code.length>=5) hit=all.filter(({it})=>[it.sku,it.inSku,it.vn,it.reSku].some(s=>String(s||'').normalize('NFKC').toUpperCase().includes(code)));
   return hit;
 }
 function openCheck(oid){
@@ -729,7 +779,7 @@ function renderCheck(){
   $('#ckList').innerHTML=items.map(({it,o})=>`<div class="it" data-id="${esc(it.id)}" style="${chk[it.id]?'background:#dcfce7;border-radius:8px':''}">
     <span style="font-size:26px;width:32px;text-align:center">${chk[it.id]?'✅':'☐'}</span>
     <img src="${esc(it.img)}" loading="lazy" onerror="this.style.visibility='hidden'">
-    <div class="tx">${esc(dn(it))}${grp.length>1?`<br><span class="muted">單 ${o.no}</span>`:''}${chk[it.id]==='manual'?' <span class="muted">（手動）</span>':''}</div></div>`).join('')+
+    <div class="tx">${esc(dn(it))}${noCheckTag(it)}${grp.length>1?`<br><span class="muted">單 ${o.no}</span>`:''}${chk[it.id]==='manual'?' <span class="muted">（手動）</span>':''}</div></div>`).join('')+
     (main.keep&&main.keep.length?`<div class="keep"><b>這些留在籃子，不要放進去：</b>${main.keep.map(k=>esc(dn(k))).join('、')}</div>`:'');
   $('#ckList').querySelectorAll('.it').forEach(el=>el.onclick=async()=>{const id=el.dataset.id;
     if(chk[id]){if(await ask('取消這件的核對？','取消核對'))setChecked(id,false)}
@@ -810,7 +860,7 @@ function suggPick(it){setChecked(it.id,true);beep(true);if($('#result').innerHTM
 /* ================= 輸入時即時列出候選（模糊比對） =================
    打前幾碼就列出可能的商品：編號開頭符合的排前面，包含的排後面；點一下就配 */
 // 顯示用名稱：uniqlo 的 itemNoComplete 其他編號用括弧附在後面（吊牌常印這些號碼）
-const dn=o=>o.sku+(o.alt&&o.alt.length?`（${o.alt.join('/')}）`:'')+(o.inSku?`〔入庫單：${o.inSku}〕`:'')+(o.vn?`【廠商：${o.vn}】`:'');   // inSku/vn：廠商在入庫單補的資訊
+const dn=o=>o.sku+(o.alt&&o.alt.length?`（${o.alt.join('/')}）`:'')+(o.inSku?`〔入庫單：${o.inSku}〕`:'')+(o.vn?`【廠商：${o.vn}】`:'')+(o.reSku?`〔新出庫單：${reDiff(o.sku,o.reSku)}〕`:'');   // inSku/vn：廠商在入庫單補的資訊
 const altOf=s=>[...new Set(String(s||'').split('|').slice(1).map(x=>x.trim()).filter(x=>/^\d{5,}$/.test(x)))];
 const nrm=s=>String(s||'').normalize('NFKC').toUpperCase().replace(/[^A-Z0-9]/g,'');
 function keysOf(c){
@@ -819,7 +869,7 @@ function keysOf(c){
   if(k.src==='zozo'){if(k.prod)ks.add(k.prod.slice(-6));if(/^\d{6,}$/.test(t))ks.add(t.slice(-6))}
   if(/^E\d+-/.test(c.sku)) ks.add(nrm(c.sku.split('-')[0]).slice(1));      // uniqlo：E480740 → 480740
   (c.alt||[]).forEach(a=>ks.add(a));
-  [c.sku,c.inSku,c.vn].forEach(s=>(String(s||'').normalize('NFKC').match(/\d{6,}/g)||[]).forEach(d=>ks.add(d)));   // 廠商補的核對編號（注文番號等）
+  [c.sku,c.inSku,c.vn,c.reSku].forEach(s=>(String(s||'').normalize('NFKC').match(/\d{6,}/g)||[]).forEach(d=>ks.add(d)));   // 廠商補的核對編號（注文番號等）
   ks.delete('');return c._k={keys:[...ks],full:nrm(c.sku.split('/')[0])};
 }
 function suggest(q){
@@ -937,13 +987,14 @@ async function openOut(id){
 function renderOut(){
   if(!O) return;
   const isVoid=!!O.void;
-  ['#dlMain','#dlSG','#printBtn','#voidBtn'].forEach(sel=>{$(sel).disabled=isVoid;$(sel).style.opacity=isVoid?.4:1});
+  ['#dlMain','#dlSG','#printBtn','#voidBtn','#reFileBtn','#reLinkBtn'].forEach(sel=>{$(sel).disabled=isVoid;$(sel).style.opacity=isVoid?.4:1});
   if(O.purged){$('#voidBtn').disabled=true;$('#voidBtn').style.opacity=.4}
   $('#voidCard').querySelector('h3').textContent=isVoid?`已作廢（${O.voidBy||''} ${O.voidAt?new Date(O.voidAt).toLocaleString('zh-TW'):''}）`:'作廢這次出庫';
   const act=O.orders.filter(o=>!o.cancel), p=act.filter(o=>O.packed[ky(o)]).length;
   $('#title').textContent=V.name+O.name+(O.closed?'（已結案）':'');$('#prog').textContent=`檢查 ${p}/${act.length}`;
   $('#closeTitle').textContent=O.closed?'已結案':'結案';$('#closeOutBtn').textContent=O.closed?'重新開啟':'結案';
-  $('#odSum').innerHTML=(isVoid?'<div class="warnbox" style="grid-column:1/-1">⚠️ 這次出庫已作廢，請不要照這份出貨</div>':'')+(sgSkuList(O.orders).length?`<div style="grid-column:1/-1">${sgSkuWarn(O.orders)}</div>`:'')+sumHtml(O.orders);
+  $('#odSum').innerHTML=(isVoid?'<div class="warnbox" style="grid-column:1/-1">⚠️ 這次出庫已作廢，請不要照這份出貨</div>':'')+(sgSkuList(O.orders).length?`<div style="grid-column:1/-1">${sgSkuWarn(O.orders)}</div>`:'')+
+    ((L=>L.length&&!isVoid?`<div style="grid-column:1/-1">${bagWarn(L,'請跟廠商要補上注文番號的新出庫單，到「檔案」→「用新出庫單更新品名」上傳。')}</div>`:'')(bagMiss(O.orders,o=>O.packed[ky(o)]||(o.mergeInto&&O.packed[o.mergeInto]))))+sumHtml(O.orders);
   const F=[['all','全部狀態'],['todo','未檢查'],['done','已檢查'],['bad','🔴 不能出'],['part','🟡 部分出'],['none','⚪ 無紀錄']];
   $('#stSel').innerHTML=F.map(([k,t])=>`<option value="${k}" ${filt===k?'selected':''}>${t}</option>`).join('');
   const zones=[...new Set(O.orders.map(o=>zn(o.uid)))].sort();
