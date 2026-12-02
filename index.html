@@ -1514,7 +1514,7 @@ $('#lblBtn').onclick=async()=>{
   if(!list.length){if(sel.had.size||old.length)markLbl([],[...sel.had],old);return ask(`沒有要印的標籤${skipped?`（${skipped} 位已有舊籃）`:''}${sel.ex.size?'，其他客人都已經印過了':''}`,'好',true)}
   const pages=Math.ceil(list.length/30), info=`共 ${list.length} 張標籤、${pages} 頁${skipped?`（${skipped} 位已有舊籃，不印）`:''}`;
   const tag=[...sel.files].join('_').replace(/\//g,'_');
-  const dir=`${V.name}${ymd()}入`, name=`${dir}-籃子標籤${tag?'-'+tag:''}${sel.files.size<lblFileMap().size?'-補印':''}.pdf`;
+  const dir=`${V.name}${batchDay()}入`, name=`${dir}-籃子標籤${tag?'-'+tag:''}${sel.files.size<lblFileMap().size?'-補印':''}.pdf`;
   if(!(await agentUp())){
     toast('檢查店裡電腦…',5000);const up=await workerUp();$('#toast').style.display='none';
     if(!up){toast(info+'（店裡電腦的送印程式沒開，改用瀏覽器列印）',4000);return browserPrint(list,ok)}
@@ -1631,9 +1631,15 @@ $('#exportBtn').onclick=()=>{
 /* ================= SG 上傳檔 =================
    新品：整批所有入庫單合併，同 SKU 只留一列（含未到貨，舊商品 SG 會自動擋掉）
    入庫：只算「已到貨、還沒下載過」的件，同 SKU 加總；SG 只收一個工作表，來源明細另存一檔
-   每次下載都記錄（bkt_sgx），下次不再重複；上傳失敗可以作廢重來 */
+   每次下載都記錄（bkt_sgx），下次不再重複；上傳失敗可以作廢重來
+   一定要先確認雲端收到紀錄才下載（交易：讀雲端最新的已上傳數 → 寫紀錄），網路不穩時寧可不下載，避免別台電腦重複上傳
+   檔名日期＝批次清點那天（批次名稱開頭的日期），之後補下載也看得出是哪一天的入庫 */
 const cleanSG=s=>splitVn(String(s??'').replace(/[\r\n]/g,'').trim())[0];   // SG 只認原名稱：廠商「->備註」一律拿掉
 const ymd=()=>{const d=new Date();return String(d.getMonth()+1).padStart(2,'0')+String(d.getDate()).padStart(2,'0')};
+const batchDay=()=>{const m=String(S.name||'').match(/^(\d{1,2})\/(\d{1,2})/);if(m)return m[1].padStart(2,'0')+m[2].padStart(2,'0');
+  const t=S.createdAt&&S.createdAt.toDate?S.createdAt.toDate():null;return t?String(t.getMonth()+1).padStart(2,'0')+String(t.getDate()).padStart(2,'0'):ymd()};
+let sgBusy=false;
+const withTimeout=(p,ms)=>Promise.race([p,new Promise((_,r)=>setTimeout(()=>r(new Error('逾時')),ms))]);
 const fileTag=()=>S.files.join('_').replace(/\//g,'_');
 const sortSku=(a,b)=>a.sku<b.sku?-1:a.sku>b.sku?1:0;
 const sgDone=l=>(S.sgIn||{})[l.id]||0;
@@ -1645,8 +1651,8 @@ function renderSG(){
   let ready=0,done=0,wait=0;S.lines.forEach(l=>{ready+=sgReady(l);done+=Math.min(sgDone(l),l.qty);wait+=Math.max(0,rem(l))});
   $('#sgSum').innerHTML=`<div><b>${ready}</b>可上傳</div><div><b>${done}</b>已上傳過</div><div><b style="color:${wait?'var(--bad)':'inherit'}">${wait}</b>未到貨</div>`;
   const skus=new Set(S.lines.filter(l=>sgReady(l)>0).map(l=>cleanSG(l.sku)));
-  $('#sgInBtn').disabled=!ready;$('#sgInBtn').style.opacity=ready?1:.4;
-  $('#sgInBtn').textContent=ready?`下載 SG 入庫檔（${skus.size} 個 SKU，${ready} 件）`:'沒有新到貨要上傳';
+  $('#sgInBtn').disabled=!ready||sgBusy;$('#sgInBtn').style.opacity=ready&&!sgBusy?1:.4;
+  $('#sgInBtn').textContent=sgBusy?'確認雲端紀錄中…（請不要關掉）':ready?`下載 SG 入庫檔（${skus.size} 個 SKU，${ready} 件）`:'沒有新到貨要上傳';
   $('#sgInfo').textContent=`包含 ${S.files.join('、')} 已配籃的件。下載後會自動記錄，下次只會有新到的件。`+(wait?`未到貨的 ${wait} 件不包含，到貨配籃後再下載。`:'');
   const xs=(S.sgx||[]);
   $('#sgHist').innerHTML=xs.length?xs.map((x,i)=>`<div class="it" style="${x.void?'opacity:.45':''}"><div class="tx"><b>第 ${i+1} 次</b>　${new Date(x.at).toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})}　${x.qty} 件 ${x.void?'（已作廢）':''}<br><span class="muted">${esc(x.by||'')}</span></div>
@@ -1672,38 +1678,59 @@ function srcWorkbook(x){   // 來源明細（另一個檔，不要上傳 SG）
   return wb;
 }
 function sgDownload(x,seq){
-  const base=`${V.name}${ymd()}入-${fileTag()}-第${seq}次`;
+  const base=`${V.name}${batchDay()}入-${fileTag()}-第${seq}次`;
   try{XLSX.writeFile(onlySheet(sgInAoa(x.items)),base+'-SG入庫.xlsx')}catch(e){return toast('下載失敗：'+e.message)}
   // 第二個檔稍等一下再下載（有些手機一次只允許一個下載）
   setTimeout(()=>{try{XLSX.writeFile(srcWorkbook(x),base+'-來源明細（不用上傳）.xlsx')}catch(e){}},1200);
 }
 $('#sgInBtn').onclick=async()=>{
-  const items=S.lines.filter(l=>sgReady(l)>0).map(l=>({id:l.id,sku:l.sku,qty:sgReady(l),box:l.box,jp:l.jp,uid:l.uid,name:l.name}));
-  if(!items.length) return toast('沒有新到貨要上傳');
-  const wait=S.lines.reduce((a,l)=>a+Math.max(0,rem(l)),0);
-  if(!(await ask(`下載 SG 入庫檔：${items.reduce((a,i)=>a+i.qty,0)} 件${wait?`\n（還有 ${wait} 件未到貨，不包含）`:''}\n\n下載後會記錄為「已上傳」，下次不會再出現。\n如果上傳 SG 失敗，可以按「作廢」重來。`,'下載'))) return;
-  const x={bid:S.id,at:Date.now(),by:me(),files:S.files,items,qty:items.reduce((a,i)=>a+i.qty,0),void:false};
-  const ref=db.collection(C.sgx).doc(), b=db.batch(), st=db.collection(C.state).doc(S.id);
-  b.set(ref,x);items.forEach(it=>b.update(st,new FP('sgIn',it.id),FV.increment(it.qty)));
-  items.forEach(it=>{S.sgIn=S.sgIn||{};S.sgIn[it.id]=(S.sgIn[it.id]||0)+it.qty});
-  b.commit().catch(e=>toast('記錄失敗：'+e.message,4000));
-  sgDownload(x,(S.sgx||[]).length+1);renderSG();
+  if(sgBusy) return;
+  if(!S.lines.some(l=>sgReady(l)>0)) return toast('沒有新到貨要上傳');
+  if(!navigator.onLine) return ask('❌ 現在沒有網路，不能下載 SG 入庫檔。\n（要先在雲端記錄「已上傳」，其他電腦才不會重複下載）\n\n網路恢復後再按一次。','好',true);
+  const n0=S.lines.reduce((a,l)=>a+sgReady(l),0), wait=S.lines.reduce((a,l)=>a+Math.max(0,rem(l)),0);
+  if(!(await ask(`下載 SG 入庫檔：${n0} 件${wait?`\n（還有 ${wait} 件未到貨，不包含）`:''}\n\n會先在雲端記錄為「已上傳」，確認記錄成功才下載，下次不會再出現。\n如果上傳 SG 失敗，可以按「作廢」重來。`,'下載'))) return;
+  const id=S.id, lines=S.lines, files=S.files, st=db.collection(C.state).doc(id), ref=db.collection(C.sgx).doc();
+  const btn=$('#sgInBtn');sgBusy=true;btn.disabled=true;btn.textContent='確認雲端紀錄中…（請不要關掉）';
+  let x=null;
+  try{
+    // 交易：一定要連上雲端才會成功；用雲端最新的到貨數和已上傳數重算，別台電腦剛下載過的不會再算一次
+    await withTimeout(db.runTransaction(async tx=>{
+      x=null;const d=(await tx.get(st)).data()||{}, rcv=d.rcv||{}, done={...(d.sgIn||{})};
+      const items=lines.map(l=>[l,Math.max(0,Math.min(l.qty,rcv[l.id]||0)-(done[l.id]||0))]).filter(([,q])=>q>0)
+        .map(([l,q])=>({id:l.id,sku:l.sku,qty:q,box:l.box,jp:l.jp,uid:l.uid,name:l.name}));
+      if(!items.length)return;
+      items.forEach(it=>done[it.id]=(done[it.id]||0)+it.qty);
+      x={bid:id,at:Date.now(),by:me(),files,items,qty:items.reduce((a,i)=>a+i.qty,0),void:false};
+      tx.set(ref,x);tx.update(st,{sgIn:done});
+    }),20000);
+  }catch(e){
+    sgBusy=false;if(S&&S.id===id)renderSG();
+    return ask(`❌ 沒有確認到雲端紀錄，這次「沒有下載」檔案。\n（${e.message}）\n\n請等網路穩定再按一次。\n⚠️ 如果等一下在下面的下載紀錄看到這一次，代表其實有記到，請按那一行的「重新下載」，不要再按上面的下載。`,'好',true);
+  }
+  sgBusy=false;
+  if(!x){if(S&&S.id===id)renderSG();return ask('其他電腦剛剛已經下載過這些件了，沒有新的件要上傳。\n請看下面的下載紀錄。','好',true)}
+  const q=await db.collection(C.sgx).where('bid','==',id).get().catch(()=>null);
+  const seq=q?q.docs.map(d=>({id:d.id,at:d.data().at})).sort((a,b)=>a.at-b.at).findIndex(y=>y.id===ref.id)+1:(S.sgx||[]).length+1;
+  if(S&&S.id===id){sgDownload(x,seq||1);renderSG()}
 };
 function sgRedo(xid){const i=S.sgx.findIndex(x=>x._id===xid);sgDownload(S.sgx[i],i+1)}
 async function sgVoid(xid){
   const x=S.sgx.find(y=>y._id===xid);
   if(!(await ask(`作廢這次的 SG 入庫（${x.qty} 件）？\n只有在「沒有成功上傳到 SG」時才作廢，作廢後這些件會回到「可上傳」。`,'作廢'))) return;
-  const b=db.batch(), st=db.collection(C.state).doc(S.id);
-  b.update(db.collection(C.sgx).doc(xid),{void:true,voidBy:me(),voidAt:Date.now()});
-  x.items.forEach(it=>b.update(st,new FP('sgIn',it.id),FV.increment(-it.qty)));
-  await b.commit().catch(e=>toast(e.message));
+  const st=db.collection(C.state).doc(S.id), xr=db.collection(C.sgx).doc(xid);
+  try{await withTimeout(db.runTransaction(async tx=>{
+    const cur=(await tx.get(xr)).data();if(!cur||cur.void)return;   // 別台已作廢就不再扣
+    const done={...((await tx.get(st)).data()||{}).sgIn};
+    cur.items.forEach(it=>{done[it.id]=Math.max(0,(done[it.id]||0)-it.qty)});
+    tx.update(xr,{void:true,voidBy:me(),voidAt:Date.now()});tx.update(st,{sgIn:done});
+  }),20000)}catch(e){toast('作廢失敗，請等網路穩定再試：'+e.message,5000)}
 }
 $('#sgNewBtn').onclick=()=>{
   const H=['庫存SKU','庫存貨品名稱','手上庫存','備註','貨架','客戶','倉庫','價格','貨品狀態','重量單位','庫存狀況','主庫存SKU','成本','品牌','類別','國際條碼（UPC）','重量','長度','寬度','高度','體積重量','安全庫存','補貨天數'];
   const seen=new Set(),aoa=[H];
   [...S.lines].sort(sortSku).forEach(l=>{const k=cleanSG(l.sku);if(!k||seen.has(k))return;seen.add(k);
     const r=new Array(23).fill(null);r[0]=k;r[1]=k;r[2]=0;r[5]=V.sgCustomer;r[6]=V.warehouse;r[7]=0;r[8]='活躍';r[9]='公斤';r[10]='有貨';aoa.push(r)});
-  try{XLSX.writeFile(onlySheet(aoa),`${V.name}${ymd()}入-${fileTag()}-SG創建新品.xlsx`)}catch(e){toast('下載失敗：'+e.message)}
+  try{XLSX.writeFile(onlySheet(aoa),`${V.name}${batchDay()}入-${fileTag()}-SG創建新品.xlsx`)}catch(e){toast('下載失敗：'+e.message)}
 };
 $('#closeBtn').onclick=async()=>{
   const on=!S.closed;
