@@ -496,7 +496,7 @@ $('#reFileBtn').onclick=()=>$('#reFile').click();
 $('#reFile').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)applyReissue(f).catch(err=>toast('更新失敗：'+err.message,5000))};
 $('#reLinkBtn').onclick=()=>openLink('upd');
 
-/* ============ 對照入庫，判斷每張單的狀態 ============
+/* ============ 對照入庫，判斷每張單的狀態 ============ */
 async function buildPreview(file){
   toast('同步入庫資料…',8000);
   await syncIndex();
