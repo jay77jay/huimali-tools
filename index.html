@@ -58,6 +58,7 @@
   .sheet h2{margin:0 0 10px;font-size:19px}
   .sheet .row{display:flex;gap:8px;margin-top:10px}
   .sheet .row .btn{flex:1}
+  .wtin{width:100%;padding:10px;font-size:17px;border:1px solid var(--line);border-radius:10px;background:#fff;min-width:0}
   #cam{position:fixed;inset:0;background:#000;z-index:60;display:none;flex-direction:column}
   #cam.on{display:flex}
   #cam video{flex:1;width:100%;object-fit:cover}
@@ -155,6 +156,11 @@
       <input type="file" id="upFile" accept=".xlsx,.xls" multiple style="display:none">
       <p class="muted" style="margin:8px 0 0">可以一次選多個入庫單，會合成同一個批次。</p>
     </div>
+    <div class="card" id="wtCard" style="cursor:pointer">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><b style="font-size:17px">⚖️ 本月抽查秤重</b><span id="wtCnt" style="font-size:18px;font-weight:700">…</span></div>
+      <div class="muted" id="wtDays" style="margin-top:4px;font-size:14px"></div>
+      <div style="display:flex;gap:8px;margin-top:8px"><button class="btn" id="wtAdd" style="flex:1">＋ 秤一箱</button><button class="btn gray" id="wtOpen" style="flex:1">紀錄／匯出</button></div>
+    </div>
     <div id="batchList"></div>
     <div style="text-align:center;margin:10px 0">
       <button class="btn gray" id="showClosed">顯示已結案</button>
@@ -211,6 +217,7 @@
   <section id="v-report" style="display:none">
     <div class="card">
       <button class="btn warn big" id="addExBtn">＋ 未在入庫單(其他因素)</button>
+      <button class="btn gray big" id="wtBatchBtn" style="margin-top:8px">⚖️ 抽查這箱（秤重）</button>
     </div>
     <div class="card"><h3 style="margin:0 0 6px">未在入庫單(其他因素)</h3><div id="exList" class="list"></div></div>
     <div class="card"><h3 style="margin:0 0 6px">待確認（無標示／規格錯誤）・入庫單上的件</h3><div class="muted" style="margin-bottom:6px">清點鎖定時標記的</div><div id="pendList" class="list"></div></div>
@@ -228,7 +235,7 @@
     <div class="card">
       <h3 style="margin:0 0 6px">回報文字</h3>
       <pre class="rep" id="repText"></pre>
-      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="copyRep">複製回報文字</button><button class="btn" id="shareRep" style="background:#06c755">文字＋照片分享（LINE）</button></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="copyRep">複製回報文字</button><button class="btn" id="shareRep" style="background:#06c755">文字＋照片分享（LINE）</button><button class="btn gray" id="sharePh">🖼 單張照片（較清楚）</button></div>
       <p class="muted" style="margin:6px 0 0">分享時照片會合成拼圖（每張最多 12 格），每格左上角蓋上分類＋編號（例：待確認 2），對應文字裡該分類的「2.」…；文字同時複製好，LINE 若只收到照片，在對話框長按貼上即可。</p>
     </div>
     <div class="card">
@@ -298,7 +305,41 @@
   <div id="bxMiss"></div>
   <div class="row"><button class="btn gray" id="bxCancel">取消</button><button class="btn ok" id="bxGo" disabled>建立批次</button></div>
 </div></div>
-<div class="modal" id="mAsk"><div class="sheet"><h2 id="askMsg" style="white-space:pre-line"></h2><div class="row"><button class="btn gray" id="askNo">取消</button><button class="btn bad" id="askYes">確定</button></div></div></div>
+<div class="modal" id="mPh"><div class="sheet">
+  <h2>單張照片分享</h2>
+  <p class="muted" style="margin-top:0">每張照片各自一個檔案、不縮成拼圖，左上角一樣蓋分類＋編號。勾選要傳的照片（例如客戶只要某幾號）。</p>
+  <div style="display:flex;gap:6px"><button class="chip" id="phAll">全選</button><button class="chip" id="phNone">全不選</button></div>
+  <div id="phList" class="list"></div>
+  <p style="background:#fef3c7;border-radius:8px;padding:8px;font-size:14px;margin:8px 0 0">⚠️ LINE 預設會再壓縮照片。請在 LINE「設定 → 照片・影片 → 傳送照片的畫質」選<b>原始畫質</b>（設一次就好），對方收到才會清楚。</p>
+  <div class="row"><button class="btn gray" id="phCancel">關閉</button><button class="btn" id="phGo" style="background:#06c755">分享</button></div>
+</div></div>
+<div class="modal" id="mWt" style="z-index:55"><div class="sheet">
+  <h2 id="wtTitle">抽查秤重</h2>
+  <label class="muted">箱號</label>
+  <input type="text" id="wtBox" list="wtBoxes" placeholder="例 0M5FV311" style="text-transform:uppercase" autocomplete="off">
+  <datalist id="wtBoxes"></datalist>
+  <label class="muted" style="display:block;margin-top:8px">入庫日</label><input type="date" id="wtIn" class="wtin">
+  <label class="muted" style="display:block;margin-top:8px">秤重時間（自動帶現在，可改）</label><input type="datetime-local" id="wtAt" class="wtin">
+  <label class="muted" style="display:block;margin-top:8px">長 × 寬 × 高（cm）</label>
+  <div style="display:flex;gap:6px;align-items:center"><input type="number" id="wtL" class="wtin" inputmode="numeric" step="1" min="0"><span>×</span><input type="number" id="wtW" class="wtin" inputmode="numeric" step="1" min="0"><span>×</span><input type="number" id="wtH" class="wtin" inputmode="numeric" step="1" min="0"></div>
+  <label class="muted" style="display:block;margin-top:8px">重量（kg）</label>
+  <input type="number" id="wtKg" class="wtin" inputmode="decimal" step="0.1" min="0">
+  <div class="muted" id="wtVol" style="margin-top:4px;font-size:14px"></div>
+  <label class="muted" style="display:block;margin-top:8px">照片（磅秤數字＋箱子標籤）</label>
+  <input type="file" id="wtPhoto" accept="image/*" capture="environment">
+  <img id="wtPrev" class="exph" style="display:none">
+  <div class="row"><button class="btn gray" id="wtCancel">取消</button><button class="btn gray" id="wtDel" style="display:none;color:#b91c1c">刪除</button><button class="btn" id="wtSave">儲存</button></div>
+</div></div>
+<div class="modal" id="mWtList"><div class="sheet">
+  <h2>抽查秤重紀錄</h2>
+  <div style="display:flex;gap:8px;align-items:center"><input type="month" id="wtMonth" class="wtin" style="flex:1"><button class="btn" id="wtAdd2" style="flex:none">＋ 秤一箱</button></div>
+  <div class="muted" id="wtSum" style="margin-top:6px"></div>
+  <div id="wtList" class="list"></div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button class="btn gray" id="wtCopyM" style="flex:1">複製本月彙總</button><button class="btn gray" id="wtXlsx" style="flex:1">匯出 Excel</button></div>
+  <p class="muted" style="margin:6px 0 0;font-size:13px">Excel 留了「日方報的重量」空白欄，填進去「差異」會自動算。材積重＝長×寬×高÷6000（除數待確認）。</p>
+  <div class="row"><button class="btn gray" id="wtListClose">關閉</button></div>
+</div></div>
+<div class="modal" id="mAsk" style="z-index:60"><div class="sheet"><h2 id="askMsg" style="white-space:pre-line"></h2><div class="row"><button class="btn gray" id="askNo">取消</button><button class="btn bad" id="askYes">確定</button></div></div></div>
 
 <div id="cam"><video id="video" playsinline muted></video><div class="hint"></div>
   <div class="bar"><span class="muted" style="flex:1;color:#ccc" id="camMsg">對準吊牌條碼</span><button class="btn gray" id="camClose">關閉</button></div>
@@ -325,7 +366,7 @@ if(IN_APP) document.getElementById('inapp').style.display='block';
 db.enablePersistence({synchronizeTabs:true}).catch(()=>{});
 const FV=firebase.firestore.FieldValue, FP=firebase.firestore.FieldPath;
 // 資料位置（都以 huimali_ 開頭）
-const C={batches:'bkt_batches',lines:'bkt_lines',state:'bkt_state',ex:'bkt_ex',sgx:'bkt_sgx',items:'bkt_items',out:'bkt_out',codes:'bkt_codes',meta:'bkt_meta'};
+const C={batches:'bkt_batches',lines:'bkt_lines',state:'bkt_state',ex:'bkt_ex',sgx:'bkt_sgx',items:'bkt_items',out:'bkt_out',codes:'bkt_codes',meta:'bkt_meta',wt:'bkt_weigh'};
 const PAGE_NAME='入庫配籃';
 /* ================= 廠商（通用化） =================
    每個廠商一份設定；資料都存在 bkt_ 開頭的集合，用 v 欄位區分廠商 */
@@ -928,11 +969,12 @@ async function showList(){
   $('#whoami').innerHTML=`登入：${esc(me())}　<a href="#" id="logout">登出</a>`;
   $('#logout').onclick=e=>{e.preventDefault();auth.signOut()};
   $('#toOut').href='./out.html?v='+VID;$('#toVendor').onclick=e=>{e.preventDefault();showVendors()};
-  $('#batchList').innerHTML='<div class="empty">讀取中…</div>';showBoxBtns();
+  $('#batchList').innerHTML='<div class="empty">讀取中…</div>';showBoxBtns();wtCard();
   try{
     const qs=await db.collection(C.batches).where('v','==',VID).get();
     const ts=b=>b.createdAt&&b.createdAt.toDate?b.createdAt.toDate().getTime():0;
-    const arr=qs.docs.map(d=>({id:d.id,...d.data()})).filter(b=>showClosed||!b.closed).sort((a,b)=>ts(b)-ts(a)).slice(0,40);
+    WT_B=qs.docs.map(d=>({id:d.id,...d.data()}));
+    const arr=WT_B.filter(b=>showClosed||!b.closed).sort((a,b)=>ts(b)-ts(a)).slice(0,40);
     $('#batchList').innerHTML=arr.length?arr.map(b=>{
       const pct=b.qty?Math.round(b.done/b.qty*100):0;
       const t=b.createdAt?b.createdAt.toDate():null;
@@ -1149,9 +1191,18 @@ $('#lockBtn').onclick=async()=>{
   db.collection(C.batches).doc(S.id).update({locked:on,lockedBy:me(),lockedAt:Date.now()}).catch(e=>toast(e.message));
 };
 let stLine=null,stPhotoData=null;
-function compressPhoto(f,cb){const img=new Image();img.onload=()=>{
-  const s=Math.min(1,900/Math.max(img.width,img.height)),c=document.createElement('canvas');
-  c.width=img.width*s;c.height=img.height*s;c.getContext('2d').drawImage(img,0,0,c.width,c.height);cb(c.toDataURL('image/jpeg',.7));URL.revokeObjectURL(img.src)};img.src=URL.createObjectURL(f)}
+/* 例外／秤重照片：最長邊 1600、品質 85%（吊牌、標籤的字要看得清楚）。
+   每筆資料（Firestore 一份文件）上限 1MB，存成 base64 會變大 1/3 → 超過 900KB 就先降品質、再縮尺寸 */
+const PHOTO_MAX=1600,PHOTO_Q=.85,PHOTO_LIMIT=900000;
+function shrinkPhoto(f){return new Promise((res,rej)=>{const img=new Image();img.onerror=()=>{URL.revokeObjectURL(img.src);rej(new Error('讀不到照片'))};img.onload=()=>{
+  let px=PHOTO_MAX,q=PHOTO_Q,d='';
+  for(let n=0;n<12;n++){
+    const s=Math.min(1,px/Math.max(img.width,img.height)),c=document.createElement('canvas');
+    c.width=Math.round(img.width*s);c.height=Math.round(img.height*s);c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+    d=c.toDataURL('image/jpeg',q);if(d.length<=PHOTO_LIMIT)break;
+    if(q>.6)q-=.1;else px=Math.round(px*.85)}
+  URL.revokeObjectURL(img.src);res(d)};img.src=URL.createObjectURL(f)})}
+function compressPhoto(f,cb){shrinkPhoto(f).then(cb).catch(e=>toast(e.message))}
 function openSt(l){
   stLine=l;const cur=S.lst[l.id];
   $('#stItem').innerHTML=`<div class="it"><img src="${esc(l.img)}" onerror="this.style.visibility='hidden'"><div class="tx">${esc(dn(l))}　<b>${esc(l.size)}</b>${rem(l)>1?' ×'+rem(l):''}<br><span class="badge" style="background:${zc(l.uid)}">${esc(l.uid)}</span>${esc(l.name)} ・ ${esc(l.box)}</div></div>`;
@@ -1556,14 +1607,7 @@ function editEx(i){
   exPhotoData=e.photo||null;exPrevShow();
   $('#mEx').classList.add('on');
 }
-$('#exPhoto').onchange=e=>{
-  const f=e.target.files[0]; if(!f) return;
-  const img=new Image(); img.onload=()=>{
-    const s=Math.min(1,900/Math.max(img.width,img.height)), c=document.createElement('canvas');
-    c.width=img.width*s;c.height=img.height*s;c.getContext('2d').drawImage(img,0,0,c.width,c.height);
-    exPhotoData=c.toDataURL('image/jpeg',.7);exPrevShow();URL.revokeObjectURL(img.src)};
-  img.src=URL.createObjectURL(f);
-};
+$('#exPhoto').onchange=e=>{const f=e.target.files[0];if(f)compressPhoto(f,d=>{exPhotoData=d;exPrevShow()})};
 $('#exCancel').onclick=()=>close('#mEx');
 // 只拿掉照片（文字說明還在回報裡）。整件其實沒問題的話，應該用回報頁的「刪除」整筆拿掉
 $('#exNoPhoto').onclick=async()=>{
@@ -1816,6 +1860,48 @@ $('#shareRep').onclick=async()=>{
     if(e.name==='NotAllowedError'&&!ready){toast('照片已準備好，請再按一次分享',4000);return}
     SHQ=null;shareLbl();dlFiles(files,'無法直接分享（'+e.message+'）')}
 };
+/* 單張照片分享：照片用存的畫質（不縮成 600px 的格子），左上角蓋分類＋編號，可只勾部分 */
+async function stampOne({lab,e}){
+  const img=await loadUrlImg(e.photo);if(!img)return null;
+  const c=document.createElement('canvas');c.width=img.width;c.height=img.height;const x=c.getContext('2d');x.drawImage(img,0,0);x.textBaseline='top';
+  const L=Math.max(img.width,img.height),fs=Math.max(28,Math.round(L*.045)),pad=Math.round(fs*.3);
+  x.font=`bold ${fs}px sans-serif`;x.fillStyle='#dc2626';x.fillRect(0,0,x.measureText(lab).width+pad*2,fs+pad*2);x.fillStyle='#fff';x.fillText(lab,pad,pad);
+  const sub=`${e.box}箱｜${(e.note||'').slice(0,30)}`,fs2=Math.max(18,Math.round(fs*.55));x.font=`${fs2}px sans-serif`;
+  x.fillStyle='rgba(0,0,0,.6)';x.fillRect(0,c.height-fs2-pad*2,c.width,fs2+pad*2);x.fillStyle='#fff';x.fillText(sub,pad,c.height-fs2-pad,c.width-pad*2);
+  return new Promise(res=>c.toBlob(b=>res(b&&new File([b],`${V.name}-${lab.replace(/\s+/g,'')}.jpg`,{type:'image/jpeg'})),'image/jpeg',.92));
+}
+const phKey=r=>r.lab+'|'+(r.e._id||'')+'|'+(r.e.photo||'').length;
+let PH={sel:new Set(),made:new Map(),q:null};
+function phLbl(){const n=PH.sel.size,q=PH.q;$('#phGo').textContent=q&&q.i<q.groups.length?`繼續分享（第 ${q.i+1}/${q.groups.length} 批）`:`分享 ${n} 張`;$('#phGo').disabled=!n}
+function phRender(){
+  $('#phList').innerHTML=REP.map(r=>{const k=phKey(r);return `<label class="it" style="cursor:pointer"><input type="checkbox" data-k="${esc(k)}" ${PH.sel.has(k)?'checked':''} style="width:22px;height:22px;flex:none"><img src="${r.e.photo}"><div class="tx"><b>${esc(r.lab)}</b>　${esc(r.e.box)}箱<br><span class="muted">${esc((r.e.note||'').slice(0,40))}</span></div></label>`}).join('');
+  $('#phList').querySelectorAll('input').forEach(i=>i.onchange=()=>{i.checked?PH.sel.add(i.dataset.k):PH.sel.delete(i.dataset.k);PH.q=null;phLbl()});
+  phLbl()}
+$('#sharePh').onclick=()=>{
+  if(!REP.length)return toast('這批的例外都沒有照片');
+  const keys=new Set(REP.map(phKey));[...PH.made.keys()].forEach(k=>{if(!keys.has(k))PH.made.delete(k)});
+  PH.sel=new Set(keys);PH.q=null;
+  REP.forEach(r=>{const k=phKey(r);if(!PH.made.has(k)){const m={f:null};m.p=stampOne(r).then(f=>m.f=f);PH.made.set(k,m)}});   // 先在背景蓋好編號，按分享時才來得及
+  phRender();$('#mPh').classList.add('on')};
+$('#phAll').onclick=()=>{PH.sel=new Set(REP.map(phKey));PH.q=null;phRender()};
+$('#phNone').onclick=()=>{PH.sel.clear();PH.q=null;phRender()};
+$('#phCancel').onclick=()=>close('#mPh');
+$('#phGo').onclick=async()=>{
+  const ks=REP.map(phKey).filter(k=>PH.sel.has(k)),ms=ks.map(k=>PH.made.get(k)),ready=ms.every(m=>m.f!==null);
+  if(!ready)toast('照片處理中…',3000);
+  const files=(await Promise.all(ms.map(m=>m.p))).filter(Boolean);
+  if(!files.length)return toast('沒有可以分享的照片');
+  const dl=why=>{files.forEach((f,i)=>setTimeout(()=>{const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=f.name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)},i*250));toast(`${why}：已下載 ${files.length} 張照片`,4500)};
+  if(!(navigator.canShare&&navigator.canShare({files:files.slice(0,1)})))return dl('這台裝置不支援直接分享');
+  const key=ks.join('\n');
+  if(!PH.q||PH.q.key!==key||PH.q.i>=PH.q.groups.length)PH.q={key,i:0,groups:chunk(files,SHARE_MAX)};
+  const Q=PH.q,n=Q.groups.length;
+  try{await navigator.share({files:Q.groups[Q.i]});markShared();Q.i++;phLbl();
+    toast(Q.i<n?`第 ${Q.i}/${n} 批已分享，請再按綠色按鈕分享下一批`:`${files.length} 張照片都分享完了`,4500)}
+  catch(e){if(e.name==='AbortError')return;
+    if(e.name==='NotAllowedError'&&!ready){toast('照片已準備好，請再按一次分享',4000);return}
+    PH.q=null;phLbl();dl('無法直接分享（'+e.message+'）')}
+};
 $('#copyRep').onclick=async()=>{try{await navigator.clipboard.writeText($('#repText').textContent);markShared();toast('已複製，可貼到 LINE')}catch(e){toast('複製失敗，請長按文字手動複製')}};
 $('#showClosed').onclick=()=>{showClosed=!showClosed;$('#showClosed').textContent=showClosed?'隱藏已結案':'顯示已結案';showList()};
 $('#backBtn').onclick=()=>showList();
@@ -1824,6 +1910,132 @@ $('#upFile').onchange=async e=>{const fs=[...e.target.files];e.target.value='';i
 $('#addFile').onchange=async e=>{const fs=[...e.target.files];e.target.value='';if(!fs.length)return;
   try{await addFilesToBatch(fs)}catch(err){toast('加入失敗：'+err.message,5000)}};
 
+
+/* ================= 抽查秤重 =================
+   繪馬梨每月抽查 5 箱（分散不同天入庫、一次 1 箱），量長寬高＋重量回報，用來核對日方報的重量費用。
+   bkt_weigh：{v,box,bid,inDate:'YYYY-MM-DD',at:秤重時間(ms),L,W,H(cm),kg,photo,by,t,editedBy,editedAt}
+   「本月」用秤重時間算；同一天入庫的箱子本月已抽過 → 提醒、不擋 */
+const WT_GOAL=5, VOL_DIV=6000;   // 材積重除數：日方實際用多少待確認
+let WT_B=[], WT={id:null,bid:null,photo:null,from:null}, WT_ROWS=[];
+const pad2=n=>String(n).padStart(2,'0');
+const wYmd=d=>`${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`;
+const wYm=d=>`${d.getFullYear()}-${pad2(d.getMonth()+1)}`;
+const dtLocal=ms=>{const d=new Date(ms);return `${wYmd(d)}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`};
+const slash=s=>String(s||'').replace(/-/g,'/');
+const atTxt=ms=>{const d=new Date(ms);return `${slash(wYmd(d))} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`};
+const volKg=r=>r.L&&r.W&&r.H?Math.round(r.L*r.W*r.H/VOL_DIV*10)/10:null;
+const bDate=b=>b.createdAt&&b.createdAt.toDate?wYmd(b.createdAt.toDate()):'';
+function wtBoxMap(){   // 箱號 → 最新含這箱的批次（入庫日預設用建批次那天）
+  const m=new Map();
+  [...WT_B].sort((a,b)=>bDate(a).localeCompare(bDate(b))).forEach(b=>boxesIn([b.name,...(b.files||[])].join(' ')).forEach(x=>m.set(x,{bid:b.id,inDate:bDate(b)})));
+  return m}
+async function wtLoad(){const qs=await db.collection(C.wt).where('v','==',VID).get();return qs.docs.map(d=>({_id:d.id,...d.data()})).sort((a,b)=>a.at-b.at)}
+async function wtCard(){
+  try{const all=await wtLoad(),cur=wYm(new Date()),m=all.filter(r=>wYm(new Date(r.at))===cur);
+    $('#wtCnt').textContent=`${m.length} / ${WT_GOAL} 箱`;$('#wtCnt').style.color=m.length>=WT_GOAL?'var(--ok)':'';
+    $('#wtDays').textContent=m.length?'已抽：'+m.map(r=>`${r.box.slice(-3)}（${slash(r.inDate).slice(5)} 入庫）`).join('、'):'本月還沒抽查';
+  }catch(e){$('#wtCnt').textContent='';$('#wtDays').textContent='讀取失敗：'+e.message}}
+function wtVolShow(){const r={L:+$('#wtL').value,W:+$('#wtW').value,H:+$('#wtH').value},v=volKg(r);$('#wtVol').textContent=v!=null?`材積重（÷${VOL_DIV}）：${v} kg`:''}
+['#wtL','#wtW','#wtH'].forEach(k=>$(k).addEventListener('input',wtVolShow));
+const wtPrevShow=()=>{$('#wtPrev').src=WT.photo||'';$('#wtPrev').style.display=WT.photo?'block':'none'};
+function openWt(opt={}){   // opt: {rec}＝修改；{batch:true}＝從批次帶入
+  const r=opt.rec;WT={id:r?r._id:null,bid:r?r.bid||null:null,photo:r?r.photo||null:null,from:opt.from||null};
+  let boxes;
+  if(opt.batch&&S){boxes=boxesIn([S.name,...S.files].join(' '));WT.bid=S.id}
+  else boxes=[...wtBoxMap().keys()].reverse();
+  $('#wtBoxes').innerHTML=boxes.map(b=>`<option value="${esc(b)}">`).join('');
+  $('#wtTitle').textContent=r?'修改抽查紀錄':'抽查秤重';
+  $('#wtBox').value=r?r.box:(opt.batch&&boxes.length===1?boxes[0]:'');
+  $('#wtIn').value=r?r.inDate||'':(opt.batch&&S&&S.createdAt&&S.createdAt.toDate?wYmd(S.createdAt.toDate()):'');
+  $('#wtAt').value=dtLocal(r?r.at:Date.now());
+  $('#wtL').value=r?r.L??'':'';$('#wtW').value=r?r.W??'':'';$('#wtH').value=r?r.H??'':'';$('#wtKg').value=r?r.kg??'':'';
+  $('#wtPhoto').value='';wtPrevShow();wtVolShow();
+  $('#wtDel').style.display=r?'':'none';
+  if(opt.batch&&boxes.length>1)toast(`這批有 ${boxes.length} 箱，請在箱號選要抽的那箱`,3000);
+  $('#mWt').classList.add('on');
+}
+$('#wtBox').addEventListener('input',()=>{   // 打到已知箱號 → 自動帶入庫日
+  const b=$('#wtBox').value.toUpperCase().trim(),hit=wtBoxMap().get(b);
+  if(hit&&!WT.id){if(!$('#wtIn').value||WT.autoIn)$('#wtIn').value=hit.inDate;WT.autoIn=true;WT.bid=hit.bid}});
+$('#wtPhoto').onchange=e=>{const f=e.target.files[0];if(f)compressPhoto(f,d=>{WT.photo=d;wtPrevShow()})};
+$('#wtCancel').onclick=()=>close('#mWt');
+$('#wtSave').onclick=async()=>{
+  const box=$('#wtBox').value.toUpperCase().replace(/[^A-Z0-9]/g,''),inDate=$('#wtIn').value,at=new Date($('#wtAt').value).getTime();
+  const num=(k,dp)=>{const v=$(k).value.trim();if(v==='')return null;const n=+v;return isFinite(n)&&n>0?Math.round(n*10**dp)/10**dp:NaN};
+  const L=num('#wtL',0),W=num('#wtW',0),H=num('#wtH',0),kg=num('#wtKg',1);
+  if(!box)return toast('請輸入箱號');
+  if(!inDate)return toast('請選入庫日');
+  if(!isFinite(at))return toast('請填秤重時間');
+  if([L,W,H,kg].some(x=>x===null||Number.isNaN(x)))return toast('長、寬、高、重量都要填正數');
+  if(!WT.photo&&!(await ask('沒有照片，回報時對方無法核對。\n仍要儲存？','儲存')))return;
+  let all=[];try{all=await wtLoad()}catch(e){}
+  const mon=wYm(new Date(at)),same=all.filter(r=>r._id!==WT.id&&wYm(new Date(r.at))===mon);
+  if(same.some(r=>r.box===box)&&!(await ask(`${box} 這個月已經秤過了。\n仍要再存一筆？`,'仍要儲存')))return;
+  const sd=same.filter(r=>r.inDate===inDate&&r.box!==box);
+  if(sd.length&&!(await ask(`本月已經抽過 ${slash(inDate)} 入庫的箱子（${sd.map(r=>r.box).join('、')}）。\n規則是分散不同天入庫，確定還要抽這箱？`,'確定')))return;
+  const v={v:VID,box,bid:WT.bid||null,inDate,at,L,W,H,kg,photo:WT.photo||null};
+  try{
+    if(WT.id){await db.collection(C.wt).doc(WT.id).update({...v,editedBy:me(),editedAt:Date.now()});toast('已修改')}
+    else{const ref=await db.collection(C.wt).add({...v,by:me(),t:Date.now()});WT.id=ref.id;
+      const n=same.length+1;toast(`已存（本月第 ${n} 箱）。可在「紀錄」裡分享給${V.name}`,3500)}
+  }catch(e){return toast('儲存失敗：'+e.message,4000)}
+  close('#mWt');
+  if(S===null)wtCard();
+  if($('#mWtList').classList.contains('on'))wtListRender();
+};
+$('#wtDel').onclick=async()=>{
+  if(!WT.id||!(await ask(`刪除 ${$('#wtBox').value} 的抽查紀錄？`,'刪除')))return;
+  try{await db.collection(C.wt).doc(WT.id).delete();toast('已刪除')}catch(e){return toast('刪除失敗：'+e.message,4000)}
+  close('#mWt');if(S===null)wtCard();if($('#mWtList').classList.contains('on'))wtListRender()};
+$('#wtAdd').onclick=e=>{e.stopPropagation();openWt()};
+$('#wtAdd2').onclick=()=>openWt();
+$('#wtBatchBtn').onclick=()=>openWt({batch:true});
+$('#wtCard').onclick=()=>openWtList();
+$('#wtOpen').onclick=e=>{e.stopPropagation();openWtList()};
+$('#wtListClose').onclick=()=>close('#mWtList');
+function openWtList(){$('#wtMonth').value=wYm(new Date());$('#mWtList').classList.add('on');wtListRender()}
+$('#wtMonth').onchange=()=>wtListRender();
+const wtText=r=>[`【${V.name} 抽查秤重】`,`箱號：${r.box}`,`入庫日：${slash(r.inDate)}`,`秤重時間：${atTxt(r.at)}`,
+  `尺寸：${r.L} × ${r.W} × ${r.H} cm`,`重量：${r.kg} kg`,`材積重（÷${VOL_DIV}）：${volKg(r)??'—'} kg`,`秤重人：${r.by||''}`].join('\n');
+const WT_F=new Map();   // 分享用照片（先在背景蓋好字，按下去才能馬上叫出分享）
+function wtFile(r){const k=r._id+'|'+(r.photo||'').length;
+  if(!WT_F.has(k)){const m={f:null};m.p=r.photo?stampOne({lab:'抽查秤重',e:{photo:r.photo,box:r.box,note:`${r.kg}kg ${r.L}×${r.W}×${r.H}cm ${atTxt(r.at)}`}}).then(f=>m.f=f&&new File([f],`${V.name}-抽查秤重-${r.box}.jpg`,{type:'image/jpeg'})):Promise.resolve(null);WT_F.set(k,m)}
+  return WT_F.get(k)}
+async function wtShare(i){
+  const r=WT_ROWS[i],text=wtText(r);navigator.clipboard.writeText(text).catch(()=>{});
+  const m=wtFile(r),ready=m.f!==null||!r.photo,f=await m.p;
+  if(!f||!(navigator.canShare&&navigator.canShare({files:[f]}))){
+    if(f){const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=f.name;a.click()}
+    return toast(f?'這台裝置不支援直接分享：照片已下載、文字已複製':'文字已複製，可貼到 LINE',4000)}
+  try{await navigator.share({files:[f],text});toast('文字也已複製，LINE 沒帶到文字的話長按貼上',3500)}
+  catch(e){if(e.name==='AbortError')return;if(e.name==='NotAllowedError'&&!ready)return toast('照片已準備好，請再按一次分享',4000);toast('分享失敗：'+e.message+'（文字已複製）',4000)}
+}
+async function wtListRender(){
+  $('#wtList').innerHTML='<div class="muted">讀取中…</div>';
+  let all;try{all=await wtLoad()}catch(e){$('#wtList').innerHTML=`<div class="muted">讀取失敗：${esc(e.message)}</div>`;return}
+  const mon=$('#wtMonth').value;WT_ROWS=all.filter(r=>wYm(new Date(r.at))===mon);
+  const days=new Set(WT_ROWS.map(r=>r.inDate));
+  $('#wtSum').textContent=`${mon.replace('-','/')}：${WT_ROWS.length} / ${WT_GOAL} 箱，${days.size} 個不同入庫日`+(days.size<WT_ROWS.length?'（有同一天入庫的）':'');
+  $('#wtList').innerHTML=WT_ROWS.length?WT_ROWS.map((r,i)=>{wtFile(r);return `<div class="it" style="flex-wrap:wrap">
+    ${r.photo?`<img src="${r.photo}">`:''}<div class="tx"><b>${esc(r.box)}</b>　${esc(slash(r.inDate))} 入庫<br>${r.L}×${r.W}×${r.H} cm ・ <b>${r.kg} kg</b>（材積 ${volKg(r)??'—'}）<br><span class="muted">${esc(atTxt(r.at))} ${esc(r.by||'')}${r.editedBy?`（${esc(r.editedBy)} 修改過）`:''}</span></div>
+    <div style="display:flex;gap:6px;width:100%"><button class="btn gray" style="flex:1" onclick="openWt({rec:WT_ROWS[${i}]})">修改</button><button class="btn" style="flex:1;background:#06c755" onclick="wtShare(${i})">分享（LINE）</button></div></div>`}).join(''):'<div class="muted">這個月沒有紀錄</div>';
+}
+$('#wtCopyM').onclick=async()=>{
+  if(!WT_ROWS.length)return toast('這個月沒有紀錄');
+  const mon=$('#wtMonth').value.replace('-','/'),L=[`【${V.name} 抽查秤重】${mon}（${WT_ROWS.length} 箱）`];
+  WT_ROWS.forEach((r,i)=>L.push('',`${i+1}. ${r.box}｜${slash(r.inDate)} 入庫`,`　${r.L}×${r.W}×${r.H} cm｜${r.kg} kg｜材積重 ${volKg(r)??'—'} kg（÷${VOL_DIV}）`,`　秤重：${atTxt(r.at)} ${r.by||''}`));
+  try{await navigator.clipboard.writeText(L.join('\n'));toast('已複製，可貼到 LINE')}catch(e){toast('複製失敗')}};
+$('#wtXlsx').onclick=()=>{
+  if(!WT_ROWS.length)return toast('這個月沒有紀錄');
+  const head=['箱號','入庫日','秤重時間','長(cm)','寬(cm)','高(cm)','重量(kg)',`材積重(kg) ÷${VOL_DIV}`,'日方報的重量(kg)','差異(kg) 日方−我方','差異(%)','秤重人'];
+  const ws=XLSX.utils.aoa_to_sheet([head,...WT_ROWS.map(r=>[r.box,slash(r.inDate),atTxt(r.at),r.L,r.W,r.H,r.kg,null,null,null,null,r.by||''])]);
+  WT_ROWS.forEach((r,i)=>{const n=i+2;
+    ws['H'+n]={t:'n',f:`ROUND(D${n}*E${n}*F${n}/${VOL_DIV},1)`,v:volKg(r)??0};
+    ws['J'+n]={t:'s',f:`IF(I${n}="","",ROUND(I${n}-G${n},1))`,v:''};
+    ws['K'+n]={t:'s',f:`IF(I${n}="","",(I${n}-G${n})/G${n})`,v:'',z:'0.0%'}});
+  ws['!cols']=[12,12,17,8,8,8,10,16,18,20,10,12].map(w=>({wch:w}));
+  const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'抽查秤重');
+  try{XLSX.writeFile(wb,`${V.name}-抽查秤重-${$('#wtMonth').value}.xlsx`)}catch(e){toast('這個環境不能下載',3500)}};
 function setNum(on){$('#scan').setAttribute('inputmode',on?'numeric':'text');$('#numBtn').className='btn '+(on?'':'gray');$('#numBtn').textContent=on?'ABC':'123';try{localStorage.setItem('hml_num',on?'1':'')}catch(e){}}
 $('#numBtn').onclick=()=>{const on=$('#scan').getAttribute('inputmode')!=='numeric';setNum(on);$('#scan').blur();setTimeout(()=>$('#scan').focus(),60)};
 try{setNum(localStorage.getItem('hml_num')==='1')}catch(e){}
