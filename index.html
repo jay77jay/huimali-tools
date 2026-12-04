@@ -1048,6 +1048,8 @@ const rem=l=>l.qty-(S.rcv[l.id]||0);
 const boxes=()=>[...new Set(S.lines.map(l=>l.box))];
 function totals(){let t=0,d=0;for(const l of S.lines){t+=l.qty;d+=Math.min(l.qty,S.rcv[l.id]||0)}return{t,d}}
 const tok=l=>(l.sku.normalize('NFKC').match(/^[A-Za-z0-9\-]+/)||[''])[0].toUpperCase();
+// 廠商備註（例【廠商：1068029805】）裡 6 碼以上的編號：吊牌上印的常是這個，掃描／輸入也要對得到
+const vnNums=l=>String(l.vn||'').normalize('NFKC').match(/\d{6,}/g)||[];
 
 // 整理輸入：iPhone 鍵盤「掃描文字」會帶進整段文字，從裡面抓出編號
 function normCode(raw){
@@ -1076,12 +1078,13 @@ function onScan(raw){
   if(L.bc[code]){const open=S.lines.filter(l=>l.sku===L.bc[code]&&rem(l)>0); if(open.length) return resolve(open,{});}
   // 3) 完整編號：zozo [ ]／後六碼、palcloset NO.、dot-st 編號
   const zm=l=>l.src==='zozo'&&/^\d{6,9}$/.test(code)&&(l.prod===code||(l.prod&&l.prod.slice(-6)===code.slice(-6))||(tok(l).length>=6&&tok(l).slice(-6)===code.slice(-6)));
-  const exact=S.lines.filter(l=>rem(l)>0&&(tok(l)===code||(l.src==='dotst'&&l.prod===code)||zm(l)||(l.alt||[]).includes(code)));
+  const vm=l=>vnNums(l).includes(code);
+  const exact=S.lines.filter(l=>rem(l)>0&&(tok(l)===code||(l.src==='dotst'&&l.prod===code)||zm(l)||(l.alt||[]).includes(code)||vm(l)));
   if(exact.length) return resolve(exact,{});
-  if(S.lines.some(l=>tok(l)===code||zm(l))) return showErr(`${code} 已經全部配完`,'可能重複掃到，或多出一件 → 請記錄例外');
+  if(S.lines.some(l=>tok(l)===code||zm(l)||vm(l))) return showErr(`${code} 已經全部配完`,'可能重複掃到，或多出一件 → 請記錄例外');
   // 4) 搜尋（uniqlo 480740 等）
   const q=code.normalize('NFKC').toLowerCase();
-  const hit=S.lines.filter(l=>rem(l)>0&&l.sku.normalize('NFKC').toLowerCase().includes(q));
+  const hit=S.lines.filter(l=>rem(l)>0&&(l.sku+' '+(l.vn||'')).normalize('NFKC').toLowerCase().includes(q));
   if(hit.length){query=raw.trim();curBox='ALL';curJp='ALL';render();toast(`找到 ${hit.length} 件，請點選`);return}
   // 5) 不認得的條碼 → 點選後記住
   if(/^\d{8,14}$/.test(code)){pendingBarcode=code;toast('不認得這個條碼，請從下面點選正確的衣服（會記住）',3500);clearResult();return}
@@ -2081,13 +2084,14 @@ const dn=o=>o.sku+(o.alt&&o.alt.length?`（${o.alt.join('/')}）`:'')+(o.vn?`【
 const altOf=s=>[...new Set(String(s||'').split('|').slice(1).map(x=>x.trim()).filter(x=>/^\d{5,}$/.test(x)))];
 const nrm=s=>String(s||'').normalize('NFKC').toUpperCase().replace(/[^A-Z0-9]/g,'');
 function keysOf(c){
-  if(c._k) return c._k;
+  if(c._k&&c._k.vn===(c.vn||'')) return c._k;   // 廠商補備註後要重算
   const k=parseKey(c.img||''), t=nrm((c.sku.normalize('NFKC').match(/^[A-Za-z0-9\-]+/)||[''])[0]), ks=new Set([t,nrm(k.prod)]);
   if(k.src==='zozo'){if(k.prod)ks.add(k.prod.slice(-6));if(/^\d{6,}$/.test(t))ks.add(t.slice(-6))}
   if(/^E\d+-/.test(c.sku)) ks.add(nrm(c.sku.split('-')[0]).slice(1));      // uniqlo：E480740 → 480740
   (c.alt||[]).forEach(a=>ks.add(a));
   (c.sku.normalize('NFKC').match(/\d{6,}/g)||[]).forEach(d=>ks.add(d));   // 品名裡任何位置的 6 碼以上數字（廠商補上的核對編號）
-  ks.delete('');return c._k={keys:[...ks],full:nrm(c.sku.split('/')[0])};
+  vnNums(c).forEach(d=>ks.add(d));   // 廠商備註裡的編號（【廠商：1068029805】）
+  ks.delete('');return c._k={keys:[...ks],full:nrm(c.sku.split('/')[0]),vn:c.vn||''};
 }
 function suggest(q){
   q=nrm(q); if(q.length<2) return [];
