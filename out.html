@@ -68,6 +68,15 @@
   pre.rep{white-space:pre-wrap;font-family:inherit;font-size:14px;background:#f9fafb;border-radius:8px;padding:10px;margin:8px 0}
   .exph{width:100%;border-radius:8px;margin-top:6px}
 
+  /* 電腦／寬螢幕（≥700px）：商品格子改成一列多格、例外照片縮小，點照片放大；手機不受影響 */
+  @media (min-width:700px){
+    .grid{grid-template-columns:repeat(auto-fill,minmax(180px,1fr))}
+    img.exph{width:100%!important;height:300px!important;object-fit:contain!important;object-position:left center;background:transparent!important;border-radius:8px;cursor:zoom-in;display:block}
+  }
+  #lbx{position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:90;display:none;align-items:center;justify-content:center;cursor:zoom-out}
+  #lbx.on{display:flex}
+  #lbx img{max-width:95vw;max-height:95vh;object-fit:contain;border-radius:8px;background:#fff}
+
   /* iOS：瀏海、底部橫條、避免雙擊放大與字體自動縮放 */
   html{-webkit-text-size-adjust:100%}
   button,.chip,.tile,a{touch-action:manipulation}
@@ -1095,6 +1104,17 @@ auth.getRedirectResult().catch(e=>{$('#loginMsg').textContent='登入失敗：'+
 auth.onAuthStateChanged(u=>{if(!u){stopListen();show('login');return}
   (async()=>{try{await migrateOnce()}catch(e){console.warn(e)}await loadVendors();const v=vendorFromUrl();if(v){useVendor(v);showList()}else showVendors()})()});
 if(!navigator.onLine) $('#net').style.display='block';
+</script>
+<div id="lbx"><img alt=""></div>
+<script>
+// 電腦上點例外照片 → 放大；再點一下關掉（手機維持原樣）
+(function(){const lb=document.getElementById('lbx'),wide=matchMedia('(min-width:700px)');
+  document.addEventListener('click',e=>{const t=e.target;
+    if(t.closest&&t.closest('#lbx')){lb.classList.remove('on');return}
+    if(wide.matches&&t.tagName==='IMG'&&t.classList.contains('exph')&&t.src&&t.style.display!=='none'){lb.querySelector('img').src=t.src;lb.classList.add('on');e.stopPropagation()}
+  },true);
+  document.addEventListener('keydown',e=>{if(e.key==='Escape')lb.classList.remove('on')});
+})();
 </script>
 </body>
 </html>
