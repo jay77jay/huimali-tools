@@ -462,6 +462,8 @@ function setInInfo(it,x){
   if((it.inSku||'')!==inSku){if(inSku)it.inSku=inSku;else delete it.inSku;n++}
   const vnShow=vn&&!String(it.sku||'').includes(vn)?vn:'';   // 出庫單品名本身已經帶「->備註」就不重複顯示
   if((it.vn||'')!==vnShow){if(vnShow)it.vn=vnShow;else delete it.vn;n++}
+  // uniqlo 括弧編號（alt）：商品索引只在第一次建，出庫時可能沒帶到 → 以入庫單目前的為準補上（只補不刪）
+  if(x.alt&&x.alt.length&&String(it.alt||[])!==String(x.alt)){it.alt=[...x.alt];n++}
   return n;
 }
 /* ============ 福袋注文番號 ============
