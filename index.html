@@ -166,8 +166,9 @@
       <p class="muted" style="margin:8px 0 0">可以一次選多個入庫單，會合成同一個批次。</p>
     </div>
     <div class="card">
-      <b style="font-size:17px">🔍 查籃子</b>
-      <div style="display:flex;gap:6px;margin-top:8px"><input type="text" id="bqId" placeholder="輸入客人 ID，例 87151" inputmode="numeric" autocomplete="off" enterkeyhint="search" style="flex:1"><button class="btn" id="bqGo" style="flex:none">查詢</button></div>
+      <b style="font-size:17px">🔍 查籃子／查商品</b>
+      <div style="display:flex;gap:6px;margin-top:8px"><input type="text" id="bqId" placeholder="客人 ID，或掃吊牌／輸入商品編號" autocomplete="off" autocapitalize="off" enterkeyhint="search" style="flex:1;min-width:0"><button class="btn" id="bqCam" style="flex:none">📷</button><button class="btn" id="bqGo" style="flex:none">查詢</button></div>
+      <div class="muted" style="margin-top:4px">輸入客人 ID → 這籃應有哪些商品；掃吊牌或輸入商品編號 → 這件在哪一籃。只查不改。</div>
       <div id="bqOut"></div>
     </div>
     <div class="card" id="wtCard" style="cursor:pointer">
@@ -983,7 +984,7 @@ async function showList(){
   $('#whoami').innerHTML=`登入：${esc(me())}　<a href="#" id="logout">登出</a>`;
   $('#logout').onclick=e=>{e.preventDefault();auth.signOut()};
   $('#toOut').href='./out.html?v='+VID;$('#toVendor').onclick=e=>{e.preventDefault();showVendors()};
-  $('#batchList').innerHTML='<div class="empty">讀取中…</div>';showBoxBtns();wtCard();
+  $('#batchList').innerHTML='<div class="empty">讀取中…</div>';showBoxBtns();wtCard();BQ_LINES={};
   try{
     const qs=await db.collection(C.batches).where('v','==',VID).get();
     const ts=b=>b.createdAt&&b.createdAt.toDate?b.createdAt.toDate().getTime():0;
@@ -1002,15 +1003,11 @@ async function showList(){
 }
 function stopListen(){unsub.forEach(f=>f());unsub=[]}
 /* 查籃子：輸入客人 ID → 列出這個廠商所有批次裡、還沒出貨的商品（籃內應有／還沒配籃）。只讀，不改資料 */
-async function basketQuery(){
-  const uid=String($('#bqId').value||'').trim().replace(/\.0+$/,''), out=$('#bqOut');
-  if(!uid){out.innerHTML='';return}
-  out.innerHTML='<div class="muted" style="margin-top:8px">查詢中…</div>';
-  try{
-    await syncIndex();
+async function basketHtml(uid){   // 沒有商品回傳 ''
+  {
     const qs=await db.collection(C.items).where('uid','==',uid).get();
     const items=qs.docs.map(d=>({id:d.id,...d.data()})).filter(x=>!x.shipped&&vOf(x)===VID);
-    if(!items.length){out.innerHTML=`<div class="empty">${esc(uid)}：這個廠商沒有還沒出貨的商品</div>`;return}
+    if(!items.length) return '';
     const bids=[...new Set(items.map(x=>x.bid))], bt={}, rcv={}, line={};
     await Promise.all(bids.map(async b=>{
       const [bd,sd,ld]=await Promise.all([db.collection(C.batches).doc(b).get(),db.collection(C.state).doc(b).get(),db.collection(C.lines).doc(b).get()]);
@@ -1026,16 +1023,68 @@ async function basketQuery(){
     const row=(x,gray)=>`<div class="it" style="${gray?'opacity:.5':''}"><img src="${esc(x.img)}" loading="lazy" onerror="this.style.visibility='hidden'">
       <div class="tx">${esc(dn(x))}${x.n>1?` <b>×${x.n}</b>`:''}<br><span class="muted">${esc(x.box)} ・ ${esc(bt[x.bid].name||x.bid)}${bt[x.bid].closed?'（已結案）':''}</span></div></div>`;
     const sum=a=>a.reduce((t,x)=>t+x.n,0);
-    out.innerHTML=`<div class="card basket" style="border-left-color:${zc(uid)};margin:10px 0 0;box-shadow:none">
+    return `<div class="card basket" style="border-left-color:${zc(uid)};margin:10px 0 0;box-shadow:none">
       <h3>${esc(uid)} <span style="font-size:17px">${esc(name)}</span> <span class="muted" style="float:right">尾數 ${zn(uid)} 區</span></h3>
       <div style="font-weight:700;margin-top:6px">🧺 籃內應有 ${sum(inB)} 件</div>
       <div class="list">${srt(inB).map(x=>row(x,false)).join('')||'<div class="muted">（沒有）</div>'}</div>
       <div style="font-weight:700;margin-top:10px;color:var(--mute)">還沒配籃 ${sum(wait)} 件（箱子裡或還沒到）</div>
       <div class="list">${srt(wait).map(x=>row(x,true)).join('')||'<div class="muted">（沒有）</div>'}</div></div>`;
+  }
+}
+/* 查商品（反向）：吊牌／編號 → 在哪一籃。比對規則跟配籃頁掃描一樣，但不看剩幾件、不會配籃 */
+let BQ_LINES={};   // 批次 id → lines（回批次清單時清掉）
+function lineHit(l,code){
+  const g=code.match(/^([A-Z0-9]+)-(\d+)-(\d+)$/);
+  if(g) return l.src==='grail'&&l.prod===g[1]&&l.col===g[2]&&(!L.size[g[3]]||l.size===L.size[g[3]]);
+  if(L.bc[code]&&l.sku===L.bc[code]) return true;
+  const zm=l.src==='zozo'&&/^\d{6,9}$/.test(code)&&(l.prod===code||(l.prod&&l.prod.slice(-6)===code.slice(-6))||(tok(l).length>=6&&tok(l).slice(-6)===code.slice(-6)));
+  return tok(l)===code||(l.src==='dotst'&&l.prod===code)||zm||(l.alt||[]).includes(code)||vnNums(l).includes(code);
+}
+async function productHtml(raw){   // 沒找到回傳 ''
+  const recent=Date.now()-60*864e5, bs=WT_B.filter(b=>!b.closed||(b.createdAt&&b.createdAt.toDate&&b.createdAt.toDate().getTime()>recent));   // 已結案超過 60 天的批次不查
+  await Promise.all(bs.filter(b=>!BQ_LINES[b.id]).map(async b=>{const d=await db.collection(C.lines).doc(b.id).get();BQ_LINES[b.id]=d.exists?d.data().lines:[]}));
+  const code=normCode(raw), all=[];bs.forEach(b=>(BQ_LINES[b.id]||[]).forEach(l=>all.push({l,b})));
+  let hit=all.filter(({l})=>lineHit(l,code));
+  if(!hit.length&&code.length>=3){
+    const g=code.match(/^([A-Z0-9]+)-(\d+)-(\d+)$/);   // grail 尺寸沒學過也找得到
+    const q=code.normalize('NFKC').toLowerCase();
+    hit=all.filter(({l})=>g?(l.src==='grail'&&l.prod===g[1]&&l.col===g[2]):(l.sku+' '+(l.vn||'')).normalize('NFKC').toLowerCase().includes(q));
+  }
+  if(!hit.length) return '';
+  if(hit.length>300) return `<div class="empty">「${esc(raw)}」符合 ${hit.length} 件，太多了，請輸入更完整的編號</div>`;
+  const bids=[...new Set(hit.map(h=>h.b.id))], rcv={}, it={};
+  await Promise.all([...bids.map(async b=>{const d=await db.collection(C.state).doc(b).get();rcv[b]=(d.data()||{}).rcv||{}}),
+    ...hit.map(async({l})=>{const d=await db.collection(C.items).doc(l.id).get();it[l.id]=d.exists?d.data():{}})]);
+  const inB={},wait=[],ship=[];
+  hit.forEach(({l,b})=>{const r=Math.min(l.qty,rcv[b.id][l.id]||0),x=it[l.id]||{};
+    if(x.shipped) return ship.push({l,b,out:x.outName||''});
+    if(r>0){const g=inB[l.uid]=inB[l.uid]||{uid:l.uid,name:l.name,ls:[]};g.ls.push({l,b,n:r})}
+    if(l.qty-r>0) wait.push({l,b,n:l.qty-r})});
+  const img=l=>`<img src="${esc(l.img)}" loading="lazy" onerror="this.style.visibility='hidden'">`;
+  const sub=(l,b,n,extra)=>`<div class="it">${img(l)}<div class="tx">${esc(dn(l))}${n>1?` <b>×${n}</b>`:''}<br><span class="muted">${esc(l.box)} ・ ${esc(b.name)}${extra||''}</span></div></div>`;
+  const gs=Object.values(inB).sort((a,b)=>(zn(a.uid)-zn(b.uid))||(+a.uid-+b.uid));
+  return `<div style="margin-top:10px;font-weight:700">「${esc(raw)}」找到 ${hit.length} 筆</div>`+
+    (gs.length?`<div style="font-weight:700;margin-top:8px">🧺 在籃（${gs.length} 籃）${gs.length>1?'<span class="muted">：同款好幾位客人買，請看哪一籃少這件</span>':''}</div>`+gs.map(g=>`<div class="card basket" style="border-left-color:${zc(g.uid)};margin:6px 0 0;box-shadow:none;padding:8px 10px">
+      <h3 style="font-size:20px">${esc(g.uid)} <span style="font-size:16px">${esc(g.name)}</span> <span class="muted" style="float:right">尾數 ${zn(g.uid)} 區</span></h3>
+      <div class="muted">這籃應有這款 ${g.ls.reduce((t,x)=>t+x.n,0)} 件</div>
+      <div class="list">${g.ls.map(x=>sub(x.l,x.b,x.n)).join('')}</div></div>`).join(''):'')+
+    (wait.length?`<div style="font-weight:700;margin-top:10px">📦 還沒配籃 ${wait.reduce((t,x)=>t+x.n,0)} 件</div><div class="list">${wait.map(x=>sub(x.l,x.b,x.n,` ・ 客人 ${esc(x.l.uid)} ${esc(x.l.name)}`)).join('')}</div>`:'')+
+    (ship.length?`<div style="font-weight:700;margin-top:10px;color:var(--mute)">已出貨 ${ship.length} 筆（如果手上有這件，表示出貨時可能漏裝）</div><div class="list" style="opacity:.5">${ship.map(x=>sub(x.l,x.b,0,` ・ 客人 ${esc(x.l.uid)} ・ ${esc(x.out||'已出庫')}`)).join('')}</div>`:'');
+}
+async function bqRun(){
+  const raw=String($('#bqId').value||'').trim(), out=$('#bqOut');
+  if(!raw){out.innerHTML='';return}
+  out.innerHTML='<div class="muted" style="margin-top:8px">查詢中…</div>';
+  try{
+    await syncIndex();
+    const uid=raw.replace(/\.0+$/,'');
+    const [bh,ph]=await Promise.all([/^\d+$/.test(uid)?basketHtml(uid):'',productHtml(raw)]);
+    out.innerHTML=(bh&&ph?bh+'<div style="margin-top:14px;border-top:2px dashed var(--line);padding-top:4px" class="muted">同時也符合商品編號：</div>'+ph:bh||ph)||`<div class="empty">「${esc(raw)}」找不到：不是客人 ID，也沒有符合的商品（還沒出貨的批次、最近 60 天結案的批次）</div>`;
   }catch(e){out.innerHTML=`<div class="empty">查詢失敗：${esc(e.message)}</div>`}
 }
-$('#bqGo').onclick=basketQuery;
-$('#bqId').addEventListener('keydown',e=>{if(e.key==='Enter')basketQuery()});
+$('#bqGo').onclick=bqRun;
+$('#bqId').addEventListener('keydown',e=>{if(e.key==='Enter')bqRun()});
+$('#bqCam').onclick=()=>{camTo=v=>{$('#bqId').value=v;bqRun()};$('#camBtn').onclick()};
 /* 舊資料修正：新版之前建的批次，品名可能連「->廠商備註」一起存進去 → 拆開存回（原名稱、備註），出庫索引也重建 */
 async function fixVnLines(id){
   if(!S.lines.some(l=>/->|－>|-＞|－＞|→|=>/.test(l.sku+l.name)))return;
@@ -1680,7 +1729,7 @@ $('#addExBtn').onclick=()=>openEx();
 
 /* ================= 鏡頭掃碼 ================= */
 // Android Chrome 用內建 BarcodeDetector；iPhone Safari 沒有，改用 ZXing（第一次按 📷 才下載）
-let stream=null,detTimer=null,zxr=null;
+let stream=null,detTimer=null,zxr=null,camTo=null;   // camTo：掃到後交給誰（預設配籃 onScan）
 function loadZX(){
   if(window.ZXing) return Promise.resolve();
   return new Promise((res,rej)=>{const sc=document.createElement('script');
@@ -1694,7 +1743,7 @@ $('#camBtn').onclick=async()=>{
       const v=$('#video');v.srcObject=stream;await v.play();$('#cam').classList.add('on');
       const tick=async()=>{
         if(!stream) return;
-        try{const r=await det.detect(v);if(r.length&&r[0].rawValue){const val=r[0].rawValue;stopCam();onScan(val);return}}catch(e){}
+        try{const r=await det.detect(v);if(r.length&&r[0].rawValue){const val=r[0].rawValue,f=camTo||onScan;stopCam();f(val);return}}catch(e){}
         detTimer=setTimeout(tick,150);
       };tick();
     }else{
@@ -1706,11 +1755,11 @@ $('#camBtn').onclick=async()=>{
       zxr=new Z.BrowserMultiFormatReader(hints,120);
       $('#camMsg').textContent='對準吊牌條碼';
       await zxr.decodeFromConstraints({video:{facingMode:'environment',width:{ideal:1280}}},$('#video'),res=>{
-        if(res&&zxr){const val=res.getText();stopCam();onScan(val)}});
+        if(res&&zxr){const val=res.getText(),f=camTo||onScan;stopCam();f(val)}});
     }
   }catch(e){stopCam();toast((e.name==='NotAllowedError'?'沒有鏡頭權限：iPhone 請到「設定 → Safari → 相機」改成允許':'無法開啟鏡頭：'+e.message),4500)}
 };
-function stopCam(){clearTimeout(detTimer);if(zxr){try{zxr.reset()}catch(e){}zxr=null}
+function stopCam(){clearTimeout(detTimer);camTo=null;if(zxr){try{zxr.reset()}catch(e){}zxr=null}
   if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}const v=$('#video');if(v.srcObject){try{v.srcObject.getTracks().forEach(t=>t.stop())}catch(e){}v.srcObject=null}
   $('#cam').classList.remove('on')}
 $('#camClose').onclick=stopCam;
