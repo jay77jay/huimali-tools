@@ -451,6 +451,20 @@ async function fixSku(orders){
   n+=await fillAlt(orders,cur).catch(e=>{console.warn(e);return 0});
   return n;
 }
+/* 產生出庫時「無紀錄」的件（當時索引不見），現在找得到入庫資料 → 補記成這次出貨，查籃子／舊籃才不會以為還在籃子 */
+async function fixNone(orders,outId,outName){
+  const L=orders.filter(o=>!o.cancel).flatMap(o=>o.items.filter(it=>it.s==='none').map(it=>({o,it})));
+  if(!L.length) return 0;
+  const ds=await Promise.all(L.map(({it})=>db.collection(C.items).doc(it.id).get()));
+  const ops=[];let n=0;
+  L.forEach(({o,it},i)=>{const d=ds[i];if(!d.exists)return;const x=d.data();if(vOf(x)!==VID)return;
+    if(x.shipped&&x.outId&&x.outId!==outId)return;   // 別次出庫已經出過
+    it.s='ok';it.box=x.box;n++;
+    if(!x.shipped)ops.push(db.collection(C.items).doc(it.id))});
+  orders.forEach(o=>{if(o.status==='none'&&o.items.every(it=>it.s!=='none'))o.status='ok';if(o.partial&&o.items.every(it=>it.s!=='none'))o.partial=false});
+  for(const part of chunk(ops,400)){const b=db.batch();part.forEach(r=>b.set(r,{shipped:true,outId,outName},{merge:true}));await b.commit()}
+  return n;
+}
 /* uniqlo 括弧編號（alt）備援：用 id 對不到入庫資料的件（廠商重給單號不同等），
    改用「同一位客人＋同一個商品編號」到入庫單找，找到就補上（只補沒有 alt 的件） */
 async function fillAlt(orders,cur){
@@ -1007,7 +1021,7 @@ async function openOut(id){
   let fixed=false;
   unsub.push(db.collection(C.out).doc(id).onSnapshot(d=>{if(!d.exists)return;O={id,...d.data()};renderOut();
     if(!fixed&&!O.void){fixed=true;const oo=JSON.parse(JSON.stringify(O.orders));
-      fixSku(oo).then(n=>{if(n&&O&&O.id===id)return db.collection(C.out).doc(id).update({orders:oo})}).catch(e=>{console.warn(e);toast('補入庫資訊（括弧編號、廠商備註）失敗：'+e.message,6000)})}}));
+      fixNone(oo,id,O.name).then(k=>fixSku(oo).then(n=>n+k)).then(n=>{if(n&&O&&O.id===id)return db.collection(C.out).doc(id).update({orders:oo})}).catch(e=>{console.warn(e);toast('補入庫資訊（括弧編號、廠商備註）失敗：'+e.message,6000)})}}));
   $('#tabs').style.display='flex';$('#backBtn').style.display='inline-block';show('orders');
 }
 function renderOut(){

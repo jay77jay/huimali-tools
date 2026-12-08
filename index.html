@@ -957,7 +957,8 @@ async function addFilesToBatch(files,quiet){   // 完成回傳 true（取消回�
 async function dropIndex(ids){   // 移除的行：出庫索引裡屬於這批的也拿掉（避免舊籃提示、出庫查詢看到）
   const bid=S.id;
   for(const part of chunk(ids,200)){const ds=await Promise.all(part.map(id=>db.collection(C.items).doc(id).get()));
-    const b=db.batch();let n=0;ds.forEach(d=>{if(d.exists&&d.data().bid===bid&&!d.data().shipped){b.delete(db.collection(C.items).doc(d.id));n++}});if(n)await b.commit()}
+    const b=db.batch(),gone=[];ds.forEach(d=>{if(d.exists&&d.data().bid===bid&&!d.data().shipped){b.delete(db.collection(C.items).doc(d.id));gone.push(d.id)}});
+    if(gone.length){await b.commit();await reindexOthers(gone,bid)}}
 }
 function renderFiles(){
   if(!S||!$('#fileList'))return;
@@ -999,6 +1000,7 @@ async function showList(){
         <div class="muted">${b.files.length} 張入庫單 ・ ${esc(b.createdBy||'')} ${t?t.toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):''}${b.closed?' ・ 已結案':''}</div></div>`}).join('')
       :'<div class="empty">還沒有批次，按上面的按鈕上傳入庫單</div>';
     $('#batchList').querySelectorAll('[data-id]').forEach(el=>el.onclick=()=>openBatch(el.dataset.id));
+    repairIndexOnce().catch(e=>console.warn(e));
   }catch(e){$('#batchList').innerHTML=`<div class="empty">讀取失敗：${esc(e.message)}</div>`}
 }
 function stopListen(){unsub.forEach(f=>f());unsub=[]}
@@ -1117,12 +1119,41 @@ async function openBatch(id){
 
 /* ================= 舊籃：同一位客人在之前的批次已經有籃子 ================= */
 const chunk=(a,n)=>{const r=[];for(let i=0;i<a.length;i+=n)r.push(a.slice(i,i+n));return r};
+const idxDoc=(l,bid,v)=>({v,uid:l.uid,sku:l.sku,alt:l.alt||[],img:l.img,bid,box:l.box,qty:l.qty,vn:l.vn||''});
+/* 同一個商品 id 也在別的批次（同一份入庫單傳到兩批）：刪掉這批的索引後，要改回指向那一批，不然那批的索引會不見 */
+async function reindexOthers(ids,exceptBid){
+  if(!ids.length)return 0;
+  const want=new Set(ids), qs=await db.collection(C.batches).where('v','==',VID).get();let n=0;
+  for(const bd of qs.docs){if(bd.id===exceptBid||!want.size)continue;
+    const ld=await db.collection(C.lines).doc(bd.id).get();
+    const hit=((ld.data()||{}).lines||[]).filter(l=>want.has(l.id));if(!hit.length)continue;
+    for(const part of chunk(hit,400)){const b=db.batch();part.forEach(l=>{b.set(db.collection(C.items).doc(l.id),idxDoc(l,bd.id,VID),{merge:true});want.delete(l.id);n++});await b.commit()}}
+  return n;
+}
+/* 一次性修補（每個廠商跑一次）：以前刪批次／移除入庫單時，別批同 id 的索引被一起刪掉 → 入庫單有、索引沒有的件補回去 */
+async function repairIndexOnce(){
+  const flag='idx1_'+VID, mr=db.collection(C.meta).doc('repair');
+  if(((await mr.get()).data()||{})[flag])return;
+  const recent=Date.now()-60*864e5, bs=WT_B.filter(b=>!b.closed||(b.createdAt&&b.createdAt.toDate&&b.createdAt.toDate().getTime()>recent));
+  let n=0;
+  for(const bt of bs){
+    const [ld,iq]=await Promise.all([db.collection(C.lines).doc(bt.id).get(),db.collection(C.items).where('bid','==',bt.id).get()]);
+    const have=new Set(iq.docs.map(d=>d.id)), miss=((ld.data()||{}).lines||[]).filter(l=>!have.has(l.id));
+    for(const part of chunk(miss,200)){
+      const ds=await Promise.all(part.map(l=>db.collection(C.items).doc(l.id).get()));
+      const add=part.filter((l,i)=>!ds[i].exists);   // 指向別批的不動
+      if(add.length){const b=db.batch();add.forEach(l=>b.set(db.collection(C.items).doc(l.id),idxDoc(l,bt.id,vOf(bt)))); await b.commit();n+=add.length}
+    }
+  }
+  await mr.set({[flag]:Date.now()},{merge:true});
+  if(n)toast(`已補回 ${n} 件商品的出庫索引`,4000);
+}
 async function syncIndex(){   // 把入庫批次的每一件建成 huimali_items（出庫頁也會做）
   const qs=await db.collection(C.batches).get();
   for(const bd of qs.docs.filter(d=>d.data().indexed!==2)){
     const ld=await db.collection(C.lines).doc(bd.id).get(); if(!ld.exists) continue;
     for(const part of chunk(ld.data().lines,400)){const b=db.batch();
-      part.forEach(l=>b.set(db.collection(C.items).doc(l.id),{v:vOf(bd.data()),uid:l.uid,sku:l.sku,alt:l.alt||[],img:l.img,bid:bd.id,box:l.box,qty:l.qty,vn:l.vn||''},{merge:true}));await b.commit()}
+      part.forEach(l=>b.set(db.collection(C.items).doc(l.id),idxDoc(l,bd.id,vOf(bd.data())),{merge:true}));await b.commit()}
     await db.collection(C.batches).doc(bd.id).update({indexed:2});
   }
 }
@@ -1896,6 +1927,7 @@ $('#delBatchBtn').onclick=async()=>{
     for(const c of [C.ex,C.sgx]){const q=await db.collection(c).where('bid','==',id).get();refs.push(...q.docs.map(x=>db.collection(c).doc(x.id)))}
     refs.push(db.collection(C.lines).doc(id),db.collection(C.state).doc(id),db.collection(C.batches).doc(id));
     for(const part of chunk(refs,400)){const b=db.batch();part.forEach(r=>b.delete(r));await b.commit()}
+    await reindexOthers(items.docs.filter(x=>!x.data().shipped).map(x=>x.id),id).catch(e=>console.warn(e));
     toast(`已刪除 ${nm}`,3000);
   }catch(e){toast('刪除失敗：'+e.message,5000)}
   showList();
