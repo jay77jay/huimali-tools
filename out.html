@@ -448,6 +448,21 @@ async function fixSku(orders){
   its.forEach(it=>{const x=cur[it.id]||idx[it.id];if(!x)return;const want=cleanSG(sgSku[it.id]||x.sku);
     if(want&&want!==cleanSG(it.sku)){if(it.sgSku!==want){it.sgSku=want;n++}}else if(it.sgSku){delete it.sgSku;n++}
     n+=setInInfo(it,x)});
+  n+=await fillAlt(orders,cur).catch(e=>{console.warn(e);return 0});
+  return n;
+}
+/* uniqlo 括弧編號（alt）備援：用 id 對不到入庫資料的件（廠商重給單號不同等），
+   改用「同一位客人＋同一個商品編號」到入庫單找，找到就補上（只補沒有 alt 的件） */
+async function fillAlt(orders,cur){
+  const need=orders.flatMap(o=>[...o.items,...(o.keep||[])].filter(it=>!(it.alt&&it.alt.length)&&!(cur[it.id]&&cur[it.id].alt&&cur[it.id].alt.length)).map(it=>({o,it})));
+  if(!need.length) return 0;
+  const uids=[...new Set(need.map(x=>x.o.uid))], bids=new Set();
+  for(const part of chunk(uids,30)){const qs=await db.collection(C.items).where('uid','in',part).get();qs.docs.forEach(d=>{if(vOf(d.data())===VID)bids.add(d.data().bid)})}
+  const m={};   // 客人|商品編號 → alt
+  await Promise.all([...bids].map(async b=>{const d=await db.collection(C.lines).doc(b).get();
+    ((d.data()||{}).lines||[]).forEach(l=>{if(l.alt&&l.alt.length&&uids.includes(l.uid))m[l.uid+'|'+cleanSG(l.sku)]=l.alt})}));
+  let n=0;
+  need.forEach(({o,it})=>{const a=m[o.uid+'|'+cleanSG(it.sku)];if(a){it.alt=[...a];n++}});
   return n;
 }
 const sgSkuList=orders=>orders.filter(o=>!o.cancel).flatMap(o=>o.items.filter(it=>it.sgSku).map(it=>({o,it})));
@@ -992,7 +1007,7 @@ async function openOut(id){
   let fixed=false;
   unsub.push(db.collection(C.out).doc(id).onSnapshot(d=>{if(!d.exists)return;O={id,...d.data()};renderOut();
     if(!fixed&&!O.void){fixed=true;const oo=JSON.parse(JSON.stringify(O.orders));
-      fixSku(oo).then(n=>{if(n&&O&&O.id===id)return db.collection(C.out).doc(id).update({orders:oo})}).catch(e=>console.warn(e))}}));
+      fixSku(oo).then(n=>{if(n&&O&&O.id===id)return db.collection(C.out).doc(id).update({orders:oo})}).catch(e=>{console.warn(e);toast('補入庫資訊（括弧編號、廠商備註）失敗：'+e.message,6000)})}}));
   $('#tabs').style.display='flex';$('#backBtn').style.display='inline-block';show('orders');
 }
 function renderOut(){
