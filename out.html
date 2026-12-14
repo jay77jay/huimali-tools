@@ -32,6 +32,13 @@
   .chip.on{background:var(--ink);color:#fff;border-color:var(--ink)}
   .chip.done{border-color:var(--ok);color:var(--ok)}
   .chip.on.done{background:var(--ok);color:#fff}
+  .seg{display:flex;background:#e5e7eb;border-radius:10px;padding:3px;gap:3px}
+  .seg button{flex:1;border:0;background:transparent;border-radius:8px;padding:10px 6px;font-weight:700;font-size:16px;color:var(--ink)}
+  .seg button.on{background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.2)}
+  .pchips{display:flex;flex-wrap:wrap;gap:6px}
+  .pill{display:inline-block;border-radius:10px;padding:1px 8px;font-size:13px;font-weight:700;background:#e5e7eb;white-space:nowrap}
+  .pill.ok{background:#dcfce7;color:#15803d} .pill.warn{background:#fef3c7;color:#b45309}
+  table.lt{width:100%;border-collapse:collapse;font-size:15px} table.lt td,table.lt th{padding:5px 4px;text-align:left;border-bottom:1px solid var(--line)}
   #result{display:none;border-radius:14px;padding:14px;margin-bottom:10px;color:#fff;text-align:center}
   #result .uid{font-size:64px;font-weight:800;letter-spacing:2px;line-height:1.05}
   #result .nm{font-size:26px;font-weight:700;margin-top:2px}
@@ -139,6 +146,7 @@
   <div class="tabs" id="tabs" style="display:none">
     <button data-tab="orders" class="on">訂單</button>
     <button data-tab="files">檔案</button>
+    <button data-tab="pack" id="packTab">📦 包材</button>
   </div>
 </header>
 
@@ -224,6 +232,9 @@
     <button class="btn ok big" id="ckDone">✓ 檢查完成</button>
     <button class="btn gray" id="ckBack" style="width:100%;margin-top:8px">← 回訂單</button>
   </section>
+
+  <!-- 包材紀錄：存到 seeding 共用的 pack_records，登記人在 seeding.html「📋 包材待登記」登記 ERP -->
+  <section id="v-pack" style="display:none"><div id="packForm"></div><div id="packLower"></div></section>
 
   <section id="v-files" style="display:none">
     <div class="card">
@@ -992,7 +1003,7 @@ async function autoClean(docs){
 document.getElementById('toggleClosed').onclick=e=>{e.preventDefault();showClosed=!showClosed;showList()};
 document.getElementById('closeOutBtn').onclick=async()=>{
   const on=!O.closed, act=O.orders.filter(o=>!o.cancel), left=act.filter(o=>!O.packed[ky(o)]).length;
-  if(!(await ask(on?`把 ${O.name} 結案？`+(left&&!O.void?`\n\n⚠️ 還有 ${left} 張單沒檢查。`:'')+
+  if(!(await ask(on?`把 ${O.name} 結案？`+(left&&!O.void?`\n\n⚠️ 還有 ${left} 張單沒檢查。`:'')+(!O.void&&packShort()?`\n\n📦 包材紀錄${packN()?`還差 ${packShort()} 單`:'還沒填'}（「📦 包材」分頁）。`:'')+
     (O.void||O.purged?'':`\n\n🧹 結案會刪掉這次出貨的件在入庫的紀錄（配籃、例外照片等），刪了就不能作廢。`)+`\n\n出庫紀錄保留 30 天（可重新下載檔案、檢查 7-11 單號重複），之後自動刪除。`:`重新開啟 ${O.name}？`,on?'結案':'重新開啟')))return;
   if(on&&!O.void&&!O.purged){toast('清理入庫紀錄中…',10000);
     try{const r=await purgeShipped(O);await db.collection(C.out).doc(O.id).update({purged:true,purgedAt:Date.now(),purgeInfo:r});toast(`已清理 ${r.items} 件${r.batches?`，${r.batches} 個入庫批次全部出完已刪除`:''}`,4000)}
@@ -1023,6 +1034,8 @@ async function openOut(id){
   unsub.push(db.collection(C.out).doc(id).onSnapshot(d=>{if(!d.exists)return;O={id,...d.data()};renderOut();
     if(!fixed&&!O.void){fixed=true;const oo=JSON.parse(JSON.stringify(O.orders));
       fixNone(oo,id,O.name).then(k=>fixSku(oo).then(n=>n+k)).then(n=>{if(n&&O&&O.id===id)return db.collection(C.out).doc(id).update({orders:oo})}).catch(e=>{console.warn(e);toast('補入庫資訊（括弧編號、廠商備註）失敗：'+e.message,6000)})}}));
+  PK=null;PKL=false;PF=null;
+  unsub.push(db.collection('pack_records').doc(packId(id)).onSnapshot(d=>{PK=d.exists?d.data():null;PKL=true;renderPack()},e=>{PKL=true;console.warn(e);toast('讀取包材紀錄失敗：'+e.message,5000)}));
   $('#tabs').style.display='flex';$('#backBtn').style.display='inline-block';show('orders');
 }
 function renderOut(){
@@ -1055,6 +1068,7 @@ function renderOut(){
   $('#odList').querySelectorAll('[data-act=check]').forEach(b=>b.onclick=()=>openCheck(b.closest('.order').dataset.oid));
   $('#odList').querySelectorAll('[data-act=late]').forEach(b=>b.onclick=()=>lateCancel(b.closest('.order').dataset.oid).catch(e=>toast('失敗：'+e.message,5000)));
   if(CK&&$('#v-check').style.display==='block') renderCheck();
+  renderPack();
   const merged=act.filter(o=>o.mergeInto);
   $('#fileInfo').textContent=`單號 ${O.start}～${O.start+O.orders.length-1}，出貨 ${act.length} 單${O.orders.length-act.length?`、取消 ${O.orders.length-act.length} 單`:''}。順序跟 BAS 一樣（ID 尾數 → ID）。`+
     (merged.length?`工作表2 中併單的副單（單 ${merged.map(o=>o.no).join('、')}）保留該行、託運單號清空，爬蟲只會印主單的託運單。`:'');
@@ -1075,6 +1089,137 @@ function renderOut(){
   $('#repText').textContent=lines.join('\n');
 }
 $('#find').addEventListener('input',()=>renderOut());
+/* ============ 包材紀錄（跟 seeding.html 同一套：pack_records，v2026-12-09-1）============
+   一次出庫一份：pack_records/{廠商}_out_{出庫id}。同仁包完再填：選物流（超商／宅配）→ 選包材＋數量 →「儲存這筆」，可以分好幾次存。
+   物流：託運單號（thirdPartyIds）空白＝宅配，有號碼＝超商。應填單數扣掉取消的單、併單副單（跟主單同一包）。
+   登記 ERP 在 seeding.html「📋 包材待登記」（登記人＋Hub 超級管理員）。權限在 seeding repo 的 firestore.rules（員工可新增／未登記前可改）。
+   ⚠️ PACK_ITEMS 是從 seeding.html 複製的，seeding 改包材清單時這裡要跟著改 */
+let PK=null,PKL=false,PF=null;
+const packId=id=>VID+'_out_'+id;
+const PACK_CH=['超商','宅配'];
+const SIZE_ZH={s:'小',m:'中',l:'大'};
+const PACK_ITEMS=[
+  ['bag2','破壞袋(2元)','bag','s'],['bag4','破壞袋(4元)','bag','s'],['bag6','破壞袋(6元)','bag','s'],['bag8','破壞袋(8元)','bag','s'],
+  ['boxS','紙箱 S','box','s'],['boxM','紙箱 M','box','s'],['boxL','紙箱 L','box','m'],['boxXL','紙箱 XL','box','m'],['boxXXL','紙箱 XXL','box','l'],
+  ['boxSA','特規A','box','','home'],['boxSB','特規B','box','','home'],
+  ['orig','原箱','other','','home',1],['own','廠商自備箱','other','','home',1],
+  ...['s','m','l'].map(z=>['orig_'+z,`原箱（${SIZE_ZH[z]}）`,'other',z,'store',1]),
+  ...['s','m','l'].map(z=>['own_'+z,`自備箱（${SIZE_ZH[z]}）`,'other',z,'store',1]),
+  ['bub','一般氣泡紙','bub'],['bubS','強力氣泡紙','bub'],['bubCol','氣泡柱','bub','','',0,'加工-強力氣泡紙(氣泡柱)'],['bubOwn','廠商自備氣泡袋','bub','','',1],
+].map(([k,label,g,size,only,free,erp])=>({k,label,g,size:size||'',only:only||'',free:!!free,erp:erp||'',outer:g!=='bub'}));
+const PI=Object.fromEntries(PACK_ITEMS.map(x=>[x.k,x]));
+const PACK_GROUPS=[['bag','破壞袋'],['box','紙箱'],['other','原箱／自備箱'],['bub','氣泡']];
+const packOk=(it,ch)=>!it.only||(it.only==='home'?ch==='宅配':ch!=='宅配');
+const packLabel=k=>(PI[k]||{label:k}).label;
+const packItemsTxt=items=>Object.entries(items||{}).filter(([,q])=>q>0).map(([k,q])=>`${packLabel(k)}×${q}`).join('、');
+const packEntries=d=>Object.entries((d&&d.entries)||{}).map(([id,v])=>({id,...v})).sort((a,b)=>(a.at||0)-(b.at||0));
+// 應填單數：取消的不算；併單副單跟主單裝同一包也不算（主單被取消的話副單自己一包）
+function packExpected(){
+  const e={超商:0,蝦皮:0,宅配:0};if(!O) return e;
+  O.orders.forEach(x=>{if(x.cancel)return;if(x.mergeInto){const m=O.orders.find(y=>ky(y)===x.mergeInto);if(m&&!m.cancel)return}
+    e[(x.codes||[]).length?'超商':'宅配']++});
+  return e;
+}
+function packTotals(d){
+  const T={};['超商','蝦皮','宅配'].forEach(c=>T[c]={items:{},outer:0,n:0});
+  packEntries(d).forEach(e=>{const x=T[e.ship]||T['宅配'];x.n++;Object.entries(e.items||{}).forEach(([k,q])=>{q=Number(q)||0;x.items[k]=(x.items[k]||0)+q;if((PI[k]||{}).outer)x.outer+=q})});
+  return T;
+}
+const packN=()=>{const T=packTotals(PK);return PACK_CH.reduce((a,c)=>a+T[c].outer,0)};
+const packShort=()=>{if(PK&&PK.status==='registered')return 0;const T=packTotals(PK),e=packExpected();return PACK_CH.reduce((a,c)=>a+Math.max(0,e[c]-T[c].outer),0)};
+const packShortText=()=>{const T=packTotals(PK),e=packExpected();return PACK_CH.filter(c=>e[c]>T[c].outer).map(c=>`${c}差 ${e[c]-T[c].outer} 單`).join('、')||'已填完'};
+const packCan=()=>O&&!O.void&&!(PK&&PK.status==='registered');
+const packStamp=()=>{const u=auth.currentUser||{};return {by:(u.email||'').toLowerCase(),byName:u.displayName||u.email||''}};
+const packMeta=()=>({taskId:packId(O.id),taskName:V.name+O.name,project:V.name,wh:V.warehouse||'',expected:packExpected(),src:'huimali-out',outId:O.id,updatedAt:Date.now()});
+// 出庫後又取消單 → 已經有包材紀錄的話，把應填單數更新（登記人看到的才對）
+let packSyncing=false;
+function packSyncExp(){
+  if(packSyncing||!O||O.void||!PK||PK.status!=='open')return;const e=packExpected(),x=PK.expected||{};
+  if(['超商','蝦皮','宅配'].every(c=>(x[c]||0)===e[c]))return;
+  packSyncing=true;db.collection('pack_records').doc(packId(O.id)).update({expected:e,updatedAt:Date.now()}).catch(err=>console.warn(err)).finally(()=>packSyncing=false);
+}
+function renderPack(){
+  if(!O) return;
+  const t=$('#packTab');if(t)t.textContent=PK&&PK.status==='registered'?'📦 包材 ✓':packShort()?`📦 包材（差${packShort()}）`:'📦 包材';
+  packSyncExp();
+  if($('#v-pack').style.display!=='block') return;
+  drawPackForm();drawPackLower();
+}
+function drawPackForm(){
+  const box=$('#packForm'), e=packExpected();
+  if(!PKL){box.innerHTML='<div class="card muted">讀取中…</div>';return}
+  if(!packCan()){box.innerHTML=O.void?'<div class="warnbox">這次出庫已作廢，不用填包材。</div>':`<div class="warnbox" style="background:#dcfce7">✓ 已登記 ERP（${esc(PK.registeredByName||PK.registeredBy||'')} ${PK.registeredAt?new Date(PK.registeredAt).toLocaleString('zh-TW'):''}）。要修改請登記的同仁到播種系統按「退回修改」。</div>`;return}
+  // 表單打到一半，別人存了：PF 留著，只重畫
+  if(!PF){PF={ch:PACK_CH.find(c=>e[c]>0)||'超商',g:'',pick:'',q:1,items:{},edit:null}}
+  const f=PF, its=PACK_ITEMS.filter(it=>it.g===f.g&&packOk(it,f.ch)), pick=PI[f.pick];
+  box.innerHTML=`<div class="card">
+    <div style="display:flex;align-items:center;margin-bottom:6px"><b style="font-size:18px;flex:1">${f.edit?'✏️ 修改這筆':'➕ 新增一筆'}</b>${f.edit?'<button class="btn gray" id="pfCancel" style="padding:6px 10px;font-size:14px">取消修改</button>':''}</div>
+    <p class="muted" style="margin:0 0 8px">包完再填就好，可以分好幾次存。紀錄會送到播種系統的「包材待登記」登記 ERP。</p>
+    <div class="muted">① 物流</div>
+    <div class="seg" style="margin:4px 0 10px">${PACK_CH.map(c=>`<button data-pch="${c}" class="${f.ch===c?'on':''}">${c}<span style="font-weight:400;font-size:13px">（${e[c]} 單）</span></button>`).join('')}</div>
+    <div class="muted">② 包材</div>
+    <div class="pchips" style="margin:4px 0 6px">${PACK_GROUPS.map(([g,l])=>`<button class="chip ${f.g===g?'on':''}" data-pg="${g}">${l} ▸</button>`).join('')}</div>
+    ${f.g?`<div class="pchips" style="margin:6px 0;padding:8px;background:#f3f4f6;border-radius:10px">${its.map(it=>`<button class="chip ${f.pick===it.k?'on':''}" data-pi2="${it.k}">${esc(it.label)}${f.items[it.k]?` <b>×${f.items[it.k]}</b>`:''}</button>`).join('')}</div>
+      ${f.g==='other'?`<div class="muted">${f.ch==='宅配'?'原箱、自備箱不收包材費。':'原箱、自備箱不收包材費，但超商要收寄件處理，請選大小。'}</div>`:''}
+      ${f.g==='box'&&f.ch!=='宅配'?'<div class="muted">特規A、B 比 XXL 大，超商寄不了，只有宅配能選。</div>':''}`:''}
+    ${pick?`<div style="display:flex;align-items:center;margin:8px 0;gap:6px"><b style="flex:1">${esc(pick.label)}</b>
+      <button class="btn gray" id="pfMinus" style="width:44px;padding:8px 0;font-size:20px">−</button>
+      <input id="pfQ" type="number" inputmode="numeric" min="1" value="${esc(f.q)}" style="width:70px;padding:8px;font-size:18px;text-align:center;border:1px solid var(--line);border-radius:8px">
+      <button class="btn gray" id="pfPlus" style="width:44px;padding:8px 0;font-size:20px">＋</button>
+      <button class="btn" id="pfAdd">加入</button></div>`:''}
+    <div class="muted" style="margin-top:8px">③ 這筆（${esc(f.ch)}）</div>
+    <div class="pchips" style="margin:4px 0 10px">${Object.keys(f.items).length?Object.entries(f.items).map(([k,q])=>`<button class="chip" data-pdel="${k}">${esc(packLabel(k))} ×${q} ✕</button>`).join(''):'<span class="muted">還沒加入包材</span>'}</div>
+    <div style="display:flex;gap:8px"><button class="btn ok" id="pfSave" style="flex:1;${Object.keys(f.items).length?'':'opacity:.5'}" ${Object.keys(f.items).length?'':'disabled'}>${f.edit?'儲存修改':'儲存這筆'}</button><button class="btn gray" id="pfClear">清除</button></div>
+  </div>`;
+  const redraw=()=>drawPackForm();
+  box.querySelectorAll('[data-pch]').forEach(b=>b.onclick=()=>{const ch=b.dataset.pch;if(ch===f.ch)return;
+    const drop=Object.keys(f.items).filter(k=>!packOk(PI[k],ch));
+    if(drop.length){toast(`${drop.map(packLabel).join('、')} 不能用在${ch}，已從這筆拿掉`,4000);drop.forEach(k=>delete f.items[k])}
+    f.ch=ch;if(f.pick&&!packOk(PI[f.pick],ch))f.pick='';redraw()});
+  box.querySelectorAll('[data-pg]').forEach(b=>b.onclick=()=>{f.g=f.g===b.dataset.pg?'':b.dataset.pg;f.pick='';redraw()});
+  box.querySelectorAll('[data-pi2]').forEach(b=>b.onclick=()=>{f.pick=b.dataset.pi2;f.q=1;redraw();const q=$('#pfQ');if(q)q.select()});
+  box.querySelectorAll('[data-pdel]').forEach(b=>b.onclick=()=>{delete f.items[b.dataset.pdel];redraw()});
+  const q=$('#pfQ'), qv=()=>{const v=Math.floor(Number(q.value));return v>0?Math.min(v,99999):0};
+  if(q)q.oninput=()=>{f.q=q.value};
+  if($('#pfMinus'))$('#pfMinus').onclick=()=>{f.q=Math.max(1,qv()-1);q.value=f.q};
+  if($('#pfPlus'))$('#pfPlus').onclick=()=>{f.q=qv()+1;q.value=f.q};
+  if($('#pfAdd'))$('#pfAdd').onclick=()=>{const v=qv();if(!v)return toast('數量要是 1 以上的整數');f.items[f.pick]=(f.items[f.pick]||0)+v;f.pick='';f.q=1;redraw()};
+  if($('#pfCancel'))$('#pfCancel').onclick=()=>{PF=null;redraw()};
+  $('#pfClear').onclick=async()=>{if(Object.keys(f.items).length&&!(await ask('清除這筆還沒儲存的包材？','清除')))return;PF=null;redraw()};
+  $('#pfSave').onclick=async ev=>{
+    if(!Object.keys(f.items).length) return;
+    if(f.pick&&!(await ask(`「${packLabel(f.pick)}」還沒按「加入」，確定不加就儲存？`,'儲存')))return;
+    ev.target.disabled=true;
+    const old=f.edit&&packEntries(PK).find(x=>x.id===f.edit), st=packStamp();
+    const eid=f.edit||(Date.now().toString(36)+Math.random().toString(36).slice(2,6));
+    const entry=old?{ship:f.ch,items:{...f.items},by:old.by,byName:old.byName,at:old.at,editedBy:st.by,editedByName:st.byName,editedAt:Date.now()}:{ship:f.ch,items:{...f.items},...st,at:Date.now()};
+    const meta=packMeta();
+    // 一筆一個欄位（entries.<id>），兩個人同時存不會互相蓋掉（跟 seeding 一樣）
+    try{await db.collection('pack_records').doc(packId(O.id)).set({...meta,status:'open',entries:{[eid]:entry}},{mergeFields:[...Object.keys(meta),'status','entries.'+eid]});
+      PF=null;toast(old?'已儲存修改':`已存：${f.ch} ${packItemsTxt(entry.items)}`,3000);drawPackForm()}
+    catch(err){toast('儲存失敗：'+err.message,5000);ev.target.disabled=false}
+  };
+}
+function drawPackLower(){
+  const box=$('#packLower');if(!PKL){box.innerHTML='';return}
+  const e=packExpected(), T=packTotals(PK), es=packEntries(PK), can=packCan();
+  const rows=PACK_CH.filter(c=>e[c]||T[c].n).map(c=>{const x=T[c],diff=x.outer-e[c];
+    return `<tr><td><b>${c}</b></td><td>${e[c]} 單</td><td>${x.outer} 個</td><td>${diff<0?`<span class="pill warn">⚠️ 差 ${-diff} 單</span>`:diff>0?`<span class="pill">多 ${diff} 個（拆箱？）</span>`:'<span class="pill ok">✓ 對上</span>'}</td></tr>`+
+      (packItemsTxt(x.items)?`<tr><td></td><td colspan="3" class="muted">${esc(packItemsTxt(x.items))}</td></tr>`:'')}).join('');
+  const tm=t=>t?new Date(t).toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'';
+  box.innerHTML=`<div class="card"><b style="font-size:17px">大加總</b>
+      <p class="muted" style="margin:2px 0 6px">外包裝（破壞袋、紙箱、原箱、自備箱）要等於單數；一單用兩箱會多出來，沒關係。託運單號空白的單算宅配；取消的單、併單副單不算。</p>
+      <table class="lt"><tr><th>物流</th><th>應填</th><th>外包裝</th><th></th></tr>${rows||'<tr><td colspan="4" class="muted">沒有訂單</td></tr>'}</table></div>
+    <h3 style="margin:14px 0 6px">已儲存（${es.length} 筆）</h3>
+    ${es.map(x=>`<div class="card" style="display:flex;align-items:center;gap:6px"><div style="flex:1"><b>${esc(x.ship)}・${esc(packItemsTxt(x.items))}</b>
+        <div class="muted">${esc(x.byName||x.by)} ${tm(x.at)}${x.editedAt?`・${esc(x.editedByName||x.editedBy)} ${tm(x.editedAt)} 修改`:''}</div></div>
+        ${can?`<button class="btn gray" data-pe="${esc(x.id)}" style="padding:6px 10px;font-size:14px">編輯</button><button class="btn gray" data-px="${esc(x.id)}" style="padding:6px 10px;font-size:14px;color:var(--bad)">刪除</button>`:''}</div>`).join('')||'<div class="card muted">還沒有紀錄。</div>'}
+    ${es.length?`<p class="muted">${PK.status==='registered'?'✓ 已登記 ERP':'登記 ERP：負責的同仁在播種系統「📋 包材待登記」找「'+esc(V.name+O.name)+'」。'}</p>`:''}`;
+  box.querySelectorAll('[data-pe]').forEach(b=>b.onclick=()=>{const x=es.find(y=>y.id===b.dataset.pe);if(!x)return;PF={ch:x.ship==='宅配'?'宅配':'超商',g:'',pick:'',q:1,items:{...x.items},edit:x.id};drawPackForm();window.scrollTo({top:0})});
+  box.querySelectorAll('[data-px]').forEach(b=>b.onclick=async()=>{const x=es.find(y=>y.id===b.dataset.px);if(!x||!(await ask(`刪除這筆？\n${x.ship}・${packItemsTxt(x.items)}`,'刪除')))return;
+    try{await db.collection('pack_records').doc(packId(O.id)).update({['entries.'+x.id]:FV.delete(),status:'open',taskId:packId(O.id),updatedAt:Date.now()});if(PF&&PF.edit===x.id)PF=null;toast('已刪除')}
+    catch(err){toast('刪除失敗：'+err.message,5000)}});
+}
 /* ============ 產生後取消單張（客人取消，但出庫單已上傳、託運單已印） ============
    沿用預覽時的 cancel 欄位：SG 出庫檔、檢查進度、回報都會排除。這單的件改回「還沒出貨」（跟 SG 庫存一致）。
    7-11 單號紀錄保留（託運單已經印了，之後廠商重複使用時還會提醒） */
@@ -1146,10 +1291,10 @@ $('#pvCancel').onclick=()=>{PV=null;showList()};
 $('#backBtn').onclick=()=>showList();
 
 function show(tab){
-  ['login','vendor','list','preview','orders','files','check'].forEach(t=>$('#v-'+t).style.display=t===tab?'block':'none');
+  ['login','vendor','list','preview','orders','files','check','pack'].forEach(t=>$('#v-'+t).style.display=t===tab?'block':'none');
   $('#tabs').querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.tab===tab));
 }
-$('#tabs').querySelectorAll('button').forEach(b=>b.onclick=()=>show(b.dataset.tab));
+$('#tabs').querySelectorAll('button').forEach(b=>b.onclick=()=>{show(b.dataset.tab);if(b.dataset.tab==='pack')renderPack()});
 
 $('#loginBtn').onclick=async()=>{const p=new firebase.auth.GoogleAuthProvider();
   try{await auth.signInWithPopup(p)}
