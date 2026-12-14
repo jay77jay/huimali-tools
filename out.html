@@ -617,7 +617,8 @@ function orderCard(o,{preview=false,packed=false}={}){
     ${o.keep.length?`<div class="keep"><b>留在籃子（這次不出）${o.keep.length} 件：</b><div class="list">${o.keep.map(k=>`<div class="it"><img src="${esc(k.img)}" loading="lazy" onerror="this.style.visibility='hidden'"><div class="tx">${esc(dn(k))}</div></div>`).join('')}</div></div>`:''}
     <div class="row" style="margin-top:8px;display:flex;gap:8px">
       ${preview?`<button class="btn ${o.cancel?'ok':'gray'}" data-act="cancel">${o.cancel?'恢復出貨':'取消（不出）'}</button>`
-               :(o.cancel||o.mergeInto?(o.mergeInto?'<span class="muted">併到主單一起核對</span>':''):`<button class="btn ${packed?'gray':'ok'}" data-act="check" style="flex:1">${packed?'✅ 已檢查（查看）':'📷 掃描核對'}</button>`)}
+               :o.cancel?(o.cancelAt?`<span class="muted" style="flex:1">🚫 ${esc(o.cancelBy||'')} ${new Date(o.cancelAt).toLocaleString('zh-TW')} 取消，SG 出庫檔不會有這單</span>${O.void?'':'<button class="btn gray" data-act="late">恢復出貨</button>'}`:'')
+               :(o.mergeInto?'<span class="muted" style="flex:1">併到主單一起核對</span>':`<button class="btn ${packed?'gray':'ok'}" data-act="check" style="flex:1">${packed?'✅ 已檢查（查看）':'📷 掃描核對'}</button>`)+(O.void?'':'<button class="btn gray" data-act="late">🚫 取消這單</button>')}
     </div></div>`;
 }
 
@@ -1035,7 +1036,7 @@ function renderOut(){
   $('#closeTitle').textContent=O.closed?'已結案':'結案';$('#closeOutBtn').textContent=O.closed?'重新開啟':'結案';
   $('#odSum').innerHTML=(isVoid?'<div class="warnbox" style="grid-column:1/-1">⚠️ 這次出庫已作廢，請不要照這份出貨</div>':'')+(sgSkuList(O.orders).length?`<div style="grid-column:1/-1">${sgSkuWarn(O.orders)}</div>`:'')+
     ((L=>L.length&&!isVoid?`<div style="grid-column:1/-1">${bagWarn(L,'請跟廠商要補上注文番號的新出庫單，到「檔案」→「用新出庫單更新品名」上傳。')}</div>`:'')(bagMiss(O.orders,o=>O.packed[ky(o)]||(o.mergeInto&&O.packed[o.mergeInto]))))+sumHtml(O.orders);
-  const F=[['all','全部狀態'],['todo','未檢查'],['done','已檢查'],['bad','🔴 不能出'],['part','🟡 部分出'],['none','⚪ 無紀錄']];
+  const F=[['all','全部狀態'],['todo','未檢查'],['done','已檢查'],['bad','🔴 不能出'],['part','🟡 部分出'],['none','⚪ 無紀錄'],['cancel','🚫 已取消']];
   $('#stSel').innerHTML=F.map(([k,t])=>`<option value="${k}" ${filt===k?'selected':''}>${t}</option>`).join('');
   const zones=[...new Set(O.orders.map(o=>zn(o.uid)))].sort();
   $('#zoneSel').innerHTML=`<option value="ALL">全部區</option>`+zones.map(z=>{const ls=O.orders.filter(o=>zn(o.uid)===z&&!o.cancel),d=ls.filter(o=>O.packed[ky(o)]).length;
@@ -1043,15 +1044,16 @@ function renderOut(){
   const q=$('#find').value.trim();
   let list=O.orders;
   if(q) list=list.filter(o=>o.uid===q||o.oid===q||String(o.no)===q||o.uid.endsWith(q));
-  else list=list.filter(o=>(zf==='ALL'||zn(o.uid)===zf)&&(filt==='all'||(filt==='todo'&&!o.cancel&&!O.packed[ky(o)])||(filt==='done'&&O.packed[ky(o)])||o.status===filt));
+  else list=list.filter(o=>(zf==='ALL'||zn(o.uid)===zf)&&(filt==='all'||(filt==='todo'&&!o.cancel&&!O.packed[ky(o)])||(filt==='done'&&!o.cancel&&O.packed[ky(o)])||(filt==='cancel'&&o.cancel)||(!o.cancel&&o.status===filt)));
   const isDone=o=>!o.cancel&&(O.packed[ky(o)]||(o.mergeInto&&O.packed[o.mergeInto]));
   const todo=list.filter(o=>!isDone(o)), dn_=list.filter(isDone);
   const mini=o=>`<div class="card order" data-oid="${esc(ky(o))}" style="border-left-color:${zc(o.uid)};padding:8px 12px;opacity:.8;display:flex;align-items:center;gap:8px">
     <b style="font-size:18px">${o.no}</b><b>${esc(o.uid)}</b><span style="flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${esc(o.name)}${o.mergeInto?' <span class="muted">（併單）</span>':''}</span>
-    <span class="st st-ok">已檢查</span>${o.mergeInto?'':'<button class="btn gray" data-act="check" style="padding:6px 10px;font-size:14px">查看</button>'}</div>`;
+    <span class="st st-ok">已檢查</span>${o.mergeInto?'':'<button class="btn gray" data-act="check" style="padding:6px 10px;font-size:14px">查看</button>'}${O.void?'':'<button class="btn gray" data-act="late" style="padding:6px 10px;font-size:14px">🚫 取消</button>'}</div>`;
   $('#odList').innerHTML=(withZones(todo,o=>orderCard(o,{packed:false}))||(dn_.length?'<div class="empty">這裡的單都檢查完了 ✅</div>':''))+
     (dn_.length?`<div class="zh" style="margin-top:22px">✅ 已檢查（${dn_.length} 單）</div>`+dn_.map(mini).join(''):'')||'<div class="empty">沒有符合的單</div>';
   $('#odList').querySelectorAll('[data-act=check]').forEach(b=>b.onclick=()=>openCheck(b.closest('.order').dataset.oid));
+  $('#odList').querySelectorAll('[data-act=late]').forEach(b=>b.onclick=()=>lateCancel(b.closest('.order').dataset.oid).catch(e=>toast('失敗：'+e.message,5000)));
   if(CK&&$('#v-check').style.display==='block') renderCheck();
   const merged=act.filter(o=>o.mergeInto);
   $('#fileInfo').textContent=`單號 ${O.start}～${O.start+O.orders.length-1}，出貨 ${act.length} 單${O.orders.length-act.length?`、取消 ${O.orders.length-act.length} 單`:''}。順序跟 BAS 一樣（ID 尾數 → ID）。`+
@@ -1068,11 +1070,38 @@ function renderOut(){
   const mx=act.filter(o=>o.codeMix);
   if(mx.length){lines.push('','■ 同一包託運單號不一樣（請確認）：');mx.forEach(o=>lines.push(`・${o.no}｜${o.uid} ${o.name}｜${o.codeMix.join(' / ')}`))}
   const cancel=O.orders.filter(o=>o.cancel);
-  if(cancel.length){lines.push('','■ 取消：');cancel.forEach(o=>lines.push(`・${o.no}｜${o.uid} ${o.name}｜單號 ${o.oid}`))}
+  if(cancel.length){lines.push('','■ 取消：');cancel.forEach(o=>lines.push(`・${o.no}｜${o.uid} ${o.name}｜單號 ${o.oid}`+(o.cancelAt?`｜產生後取消，託運單 ${o.codes.join('、')} 作廢`:'')))}
   if(lines.length===1) lines.push('全部正常。');
   $('#repText').textContent=lines.join('\n');
 }
 $('#find').addEventListener('input',()=>renderOut());
+/* ============ 產生後取消單張（客人取消，但出庫單已上傳、託運單已印） ============
+   沿用預覽時的 cancel 欄位：SG 出庫檔、檢查進度、回報都會排除。這單的件改回「還沒出貨」（跟 SG 庫存一致）。
+   7-11 單號紀錄保留（託運單已經印了，之後廠商重複使用時還會提醒） */
+async function lateCancel(k){
+  if(!O||O.void) return;
+  const o=O.orders.find(x=>ky(x)===k);if(!o) return;
+  const on=!o.cancel, subs=O.orders.filter(x=>x.mergeInto===k&&!x.cancel);
+  const msg=on?`取消 單 ${o.no}：${o.uid} ${o.name}？\n訂單 ${o.oid}，${o.items.length} 件\n\n・SG 出庫檔不會有這單\n・這單的件改回「還沒出貨」\n・託運單 ${o.codes.join('、')||'（無）'} 如果已經印了，請撕掉不要寄`+
+    (o.mergeInto?`\n\n📦 這張是併單副單，衣服裝在 單 ${(O.orders.find(x=>ky(x)===o.mergeInto)||{}).no} 那一包，記得從那包拿出來。`:'')+
+    (subs.length?`\n\n⚠️ 這張是併單主單，${subs.map(x=>'單 '+x.no).join('、')} 原本用這張的託運單。那幾張也不寄的話請一起取消；還要寄的話，請跟廠商要新的託運單。`:'')+
+    (O.purged?'\n\n⚠️ 已結案清理過入庫紀錄，件的紀錄已刪，只會從 SG 出庫檔拿掉。':'')+
+    `\n\n如果 SG 出庫檔已經上傳到 SG，這單要到 SG 手動刪掉。`
+    :`恢復 單 ${o.no}：${o.uid} ${o.name} 出貨？\nSG 出庫檔會重新包含這單。`;
+  if(!(await ask(msg,on?'取消這單':'恢復出貨'))) return;
+  toast('更新中…',8000);
+  const refs=o.items.filter(it=>it.s!=='none').map(it=>db.collection(C.items).doc(it.id)), ops=[], taken=[];
+  await Promise.all(refs.map(async r=>{const d=await r.get();if(!d.exists)return;const x=d.data();
+    if(on){if(x.outId===O.id)ops.push(b=>b.set(r,{shipped:false,outId:FV.delete(),outName:FV.delete()},{merge:true}))}
+    else if(x.shipped&&x.outId!==O.id)taken.push(x.outName||'');
+    else ops.push(b=>b.set(r,{shipped:true,outId:O.id,outName:O.name},{merge:true}))}));
+  if(taken.length){toast(`有 ${taken.length} 件已經在別次出庫（${[...new Set(taken)].join('、')}）出掉了，不能恢復`,5000);return}
+  for(let i=0;i<ops.length;i+=400){const b=db.batch();ops.slice(i,i+400).forEach(f=>f(b));await b.commit()}
+  const oo=JSON.parse(JSON.stringify(O.orders)), t=oo.find(x=>ky(x)===k);
+  if(on){t.cancel=true;t.cancelAt=Date.now();t.cancelBy=me()}else{t.cancel=false;delete t.cancelAt;delete t.cancelBy}
+  await db.collection(C.out).doc(O.id).update({orders:oo});
+  toast(on?`單 ${o.no} 已取消，重新下載的 SG 出庫檔不會有這單`:`單 ${o.no} 已恢復出貨`,3500);
+}
 /* ============ 作廢出庫：還原 7-11 單號、已出庫的件、單號計數 ============ */
 $('#voidBtn').onclick=async()=>{
   if(!O||O.void) return;
