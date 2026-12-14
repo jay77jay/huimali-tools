@@ -1094,7 +1094,9 @@ $('#find').addEventListener('input',()=>renderOut());
    一次出庫一份：pack_records/{廠商}_out_{出庫id}。同仁包完再填：選物流（超商／宅配）→ 選包材＋數量 →「儲存這筆」，可以分好幾次存。
    物流：託運單號（thirdPartyIds）空白＝宅配，有號碼＝超商。應填單數扣掉取消的單、併單副單（跟主單同一包）。
    登記 ERP 在 seeding.html「📋 包材待登記」（登記人＋Hub 超級管理員）。權限在 seeding repo 的 firestore.rules（員工可新增／未登記前可改）。
-   ⚠️ PACK_ITEMS 是從 seeding.html 複製的，seeding 改包材清單時這裡要跟著改 */
+   工序（seeding v2026-12-14-2～3）：items key「p:ERP 工序名」；用廠商名稱（V.name）對 ERP customers（同倉）找客戶，對不到讓同仁選一次，存 cid／cname。
+     常用工序 pack_proc_pins/{cid}（跟播種共用，同客戶大家一起用）。只有按「搜尋工序」時才讀 ERP。
+   ⚠️ 包材清單、工序規則是從 seeding.html 複製的（對齊 v2026-12-14-5），seeding 改包材時這裡要跟著改 */
 let PK=null,PKL=false,PF=null;
 const packId=id=>VID+'_out_'+id;
 const PACK_CH=['超商','宅配'];
@@ -1103,15 +1105,79 @@ const PACK_ITEMS=[
   ['bag2','破壞袋(2元)','bag','s'],['bag4','破壞袋(4元)','bag','s'],['bag6','破壞袋(6元)','bag','s'],['bag8','破壞袋(8元)','bag','s'],
   ['boxS','紙箱 S','box','s'],['boxM','紙箱 M','box','s'],['boxL','紙箱 L','box','m'],['boxXL','紙箱 XL','box','m'],['boxXXL','紙箱 XXL','box','l'],
   ['boxSA','特規A','box','','home'],['boxSB','特規B','box','','home'],
-  ['orig','原箱','other','','home',1],['own','廠商自備箱','other','','home',1],
+  ['orig','原箱','other','','home',1],['own','廠商自備包材','other','','home',1],
   ...['s','m','l'].map(z=>['orig_'+z,`原箱（${SIZE_ZH[z]}）`,'other',z,'store',1]),
-  ...['s','m','l'].map(z=>['own_'+z,`自備箱（${SIZE_ZH[z]}）`,'other',z,'store',1]),
+  ...['s','m','l'].map(z=>['own_'+z,`廠商自備包材（${SIZE_ZH[z]}）`,'other',z,'store',1]),
   ['bub','一般氣泡紙','bub'],['bubS','強力氣泡紙','bub'],['bubCol','氣泡柱','bub','','',0,'加工-強力氣泡紙(氣泡柱)'],['bubOwn','廠商自備氣泡袋','bub','','',1],
 ].map(([k,label,g,size,only,free,erp])=>({k,label,g,size:size||'',only:only||'',free:!!free,erp:erp||'',outer:g!=='bub'}));
 const PI=Object.fromEntries(PACK_ITEMS.map(x=>[x.k,x]));
-const PACK_GROUPS=[['bag','破壞袋'],['box','紙箱'],['other','原箱／自備箱'],['bub','氣泡']];
-const packOk=(it,ch)=>!it.only||(it.only==='home'?ch==='宅配':ch!=='宅配');
-const packLabel=k=>(PI[k]||{label:k}).label;
+const PACK_GROUPS=[['bag','破壞袋'],['box','紙箱'],['other','原箱／廠商自備包材'],['bub','氣泡'],['proc','⚙️ 工序']];
+const packOk=(it,ch)=>!it||!it.only||(it.only==='home'?ch==='宅配':ch!=='宅配');   // 工序（p:）不分物流
+const isProcK=k=>String(k).startsWith('p:');
+const packLabel=k=>isProcK(k)?k.slice(2):(PI[k]||{label:k}).label;
+// ERP 工序：上面固定按鈕已經有的（破壞袋、紙箱、氣泡）和自動算的（寄件處理、訂單處理費）不列，免得重複登記
+const PROC_SKIP=/破壞袋|紙箱|氣泡|寄件處理|訂單處理/;
+const ERP={custs:{},procs:{},pins:{},busy:{}};
+function erpLoad(kind,key,fn){
+  const box=ERP[kind];if(box[key]||ERP.busy[kind+key])return box[key];
+  ERP.busy[kind+key]=true;
+  fn().then(v=>{box[key]=v}).catch(e=>{box[key]=[];toast('讀取 ERP 失敗：'+e.message,5000)}).finally(()=>{delete ERP.busy[kind+key];drawPackForm()});
+}
+const erpCusts=async whName=>{const ws=await db.collection('warehouses').get(),w=ws.docs.find(d=>d.data().name===whName);if(!w)return [];   // customers.wh 是倉庫文件 ID
+  const qs=await db.collection('customers').where('wh','==',w.id).get();return qs.docs.map(d=>({id:d.id,name:d.data().name||d.id}))};
+const erpProcs=async cid=>(await db.collection('customers').doc(cid).collection('processes').get()).docs.map(d=>({id:d.id,...d.data()}));
+const getProcPins=async cid=>{const d=await db.collection('pack_proc_pins').doc(cid).get();return (d.exists&&d.data().names)||[]};
+const pinProc=(cid,name,on)=>db.collection('pack_proc_pins').doc(cid).set({names:on?FV.arrayUnion(name):FV.arrayRemove(name),updatedAt:Date.now(),updatedBy:packStamp().by},{merge:true});
+const normName=s=>String(s||'').replace(/\s|股份|有限|公司|\(.*?\)|（.*?）/g,'').toLowerCase();
+// 用廠商名稱找 ERP 客戶：完全相同優先，其次互相包含；只有一個才自動選
+function erpMatch(custs,project){
+  const p=normName(project);if(!p)return '';
+  const eq=custs.filter(c=>normName(c.name)===p);if(eq.length===1)return eq[0].id;
+  const inc=custs.filter(c=>{const n=normName(c.name);return n&&(n.includes(p)||p.includes(n))});
+  return inc.length===1?inc[0].id:'';
+}
+const packWh=()=>V.warehouse||'';
+function packCid(f){if(f.cid==='-')return '';if(f.cid)return f.cid;if(PK&&PK.cid)return PK.cid;const cs=ERP.custs[packWh()];return cs?erpMatch(cs,V.name):''}
+function packCidOk(f){const cs=ERP.custs[packWh()],cid=packCid(f);return cs&&cid&&cs.some(x=>x.id===cid)?cid:''}
+function procHead(f){
+  const wh=packWh(),cs=erpLoad('custs',wh,()=>erpCusts(wh));
+  if(!cs)return '<div class="muted">讀取 ERP 客戶中…</div>';
+  const c=cs.find(x=>x.id===packCid(f));
+  if(c)return `<div style="display:flex;align-items:center;margin:4px 0"><span class="muted" style="flex:1">ERP 客戶：<b>${esc(c.name)}</b></span><button class="btn gray" id="pfCustSw" style="padding:6px 10px;font-size:14px">換客戶</button></div>`;
+  return `<div class="muted" style="margin:4px 0">${f.cid==='-'?'請選客戶':`找不到「${esc(V.name)}」對應的 ERP 客戶，請選一次`}（選了會記在這份紀錄）：</div>
+    <select id="pfCust"><option value="">— 選 ${esc(wh)} 的客戶 —</option>${[...cs].sort((a,b)=>String(a.name).localeCompare(String(b.name),'zh-TW')).map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select>`;
+}
+// null＝還在讀或還沒選客戶
+function procItems(f){
+  const cid=packCidOk(f);if(!cid)return null;
+  const ps=erpLoad('procs',cid,()=>erpProcs(cid));if(!ps)return null;
+  return ps.filter(p=>p.name&&!PROC_SKIP.test(p.name)).sort((a,b)=>(a.order??999)-(b.order??999)).map(p=>({k:'p:'+p.name,label:p.name}));
+}
+// 常用工序：釘在「② 包材」那排
+function procPins(f){const cid=packCidOk(f);if(!cid)return [];return (erpLoad('pins',cid,()=>getProcPins(cid))||[]).map(n=>({k:'p:'+n,label:n}))}
+// 搜尋結果只重畫下面那塊，打字時輸入框不會跳掉
+function drawProcRes(){
+  const box=$('#procRes'),f=PF;if(!box||!f)return;
+  const all=procItems(f);
+  if(!all){box.innerHTML=packCidOk(f)?'<div class="muted">讀取 ERP 工序中…</div>':'';return}
+  const cid=packCidOk(f),pins=new Set(ERP.pins[cid]||[]);
+  const ws=String(f.pq||'').toLowerCase().split(/\s+/).filter(Boolean);
+  const hits=ws.length?all.filter(it=>ws.every(w=>it.label.toLowerCase().includes(w))):[];
+  box.innerHTML=!all.length?'<div class="muted">這個客戶在 ERP 沒有其他工序。</div>'
+    :!ws.length?`<div class="muted">輸入關鍵字找工序（共 ${all.length} 項），例如：品檢、貼標、紙板。按 ☆ 加到常用，下次直接在上面那排點。</div>`
+    :!hits.length?`<div class="muted">找不到「${esc(f.pq)}」。</div>`
+    :hits.slice(0,30).map((it,i)=>`<div style="display:flex;gap:6px;margin:4px 0">
+        <button class="chip ${f.pick===it.k?'on':''}" data-pr="${i}" style="flex:1;text-align:left;white-space:normal">${esc(it.label)}${f.items[it.k]?` <b>×${f.items[it.k]}</b>`:''}</button>
+        <button class="btn gray" data-pst="${i}" style="padding:6px 10px;font-size:14px;${pins.has(it.label)?'color:#BA7517':''}">${pins.has(it.label)?'★ 常用':'☆ 加常用'}</button></div>`).join('')+
+      (hits.length>30?`<div class="muted">還有 ${hits.length-30} 項，請打更多字縮小範圍。</div>`:'');
+  box.querySelectorAll('[data-pr]').forEach(b=>b.onclick=()=>{f.pick=hits[+b.dataset.pr].k;f.q=1;drawPackForm();const q=$('#pfQ');if(q)q.select()});
+  box.querySelectorAll('[data-pst]').forEach(b=>b.onclick=async()=>{
+    const name=hits[+b.dataset.pst].label,on=!pins.has(name),arr=ERP.pins[cid]=[...(ERP.pins[cid]||[])].filter(x=>x!==name);
+    if(on)arr.push(name);
+    drawPackForm();
+    try{await pinProc(cid,name,on);toast(on?`已加到常用：${name}`:`已從常用拿掉：${name}`)}
+    catch(e){toast('常用工序存不進去：'+e.message,5000);delete ERP.pins[cid];drawPackForm()}});
+}
 const packItemsTxt=items=>Object.entries(items||{}).filter(([,q])=>q>0).map(([k,q])=>`${packLabel(k)}×${q}`).join('、');
 const packEntries=d=>Object.entries((d&&d.entries)||{}).map(([id,v])=>({id,...v})).sort((a,b)=>(a.at||0)-(b.at||0));
 // 應填單數：取消的不算；併單副單跟主單裝同一包也不算（主單被取消的話副單自己一包）
@@ -1151,17 +1217,25 @@ function drawPackForm(){
   if(!PKL){box.innerHTML='<div class="card muted">讀取中…</div>';return}
   if(!packCan()){box.innerHTML=O.void?'<div class="warnbox">這次出庫已作廢，不用填包材。</div>':`<div class="warnbox" style="background:#dcfce7">✓ 已登記 ERP（${esc(PK.registeredByName||PK.registeredBy||'')} ${PK.registeredAt?new Date(PK.registeredAt).toLocaleString('zh-TW'):''}）。要修改請登記的同仁到播種系統按「退回修改」。</div>`;return}
   // 表單打到一半，別人存了：PF 留著，只重畫
-  if(!PF){PF={ch:PACK_CH.find(c=>e[c]>0)||'超商',g:'',pick:'',q:1,items:{},edit:null}}
-  const f=PF, its=PACK_ITEMS.filter(it=>it.g===f.g&&packOk(it,f.ch)), pick=PI[f.pick];
+  if(!PF){PF={ch:PACK_CH.find(c=>e[c]>0)||'超商',g:'',pick:'',q:1,items:{},edit:null,cid:''}}
+  const f=PF, its=f.g==='proc'?null:PACK_ITEMS.filter(it=>it.g===f.g&&packOk(it,f.ch));
+  {const wh=packWh();erpLoad('custs',wh,()=>erpCusts(wh))}   // 先讀客戶，常用工序才排得出來
+  const pins=procPins(f);
+  const pick=PI[f.pick]||(isProcK(f.pick)?{k:f.pick,label:packLabel(f.pick)}:null);
   box.innerHTML=`<div class="card">
     <div style="display:flex;align-items:center;margin-bottom:6px"><b style="font-size:18px;flex:1">${f.edit?'✏️ 修改這筆':'➕ 新增一筆'}</b>${f.edit?'<button class="btn gray" id="pfCancel" style="padding:6px 10px;font-size:14px">取消修改</button>':''}</div>
     <p class="muted" style="margin:0 0 8px">包完再填就好，可以分好幾次存。紀錄會送到播種系統的「包材待登記」登記 ERP。</p>
     <div class="muted">① 物流</div>
     <div class="seg" style="margin:4px 0 10px">${PACK_CH.map(c=>`<button data-pch="${c}" class="${f.ch===c?'on':''}">${c}<span style="font-weight:400;font-size:13px">（${e[c]} 單）</span></button>`).join('')}</div>
     <div class="muted">② 包材</div>
-    <div class="pchips" style="margin:4px 0 6px">${PACK_GROUPS.map(([g,l])=>`<button class="chip ${f.g===g?'on':''}" data-pg="${g}">${l} ▸</button>`).join('')}</div>
-    ${f.g?`<div class="pchips" style="margin:6px 0;padding:8px;background:#f3f4f6;border-radius:10px">${its.map(it=>`<button class="chip ${f.pick===it.k?'on':''}" data-pi2="${it.k}">${esc(it.label)}${f.items[it.k]?` <b>×${f.items[it.k]}</b>`:''}</button>`).join('')}</div>
-      ${f.g==='other'?`<div class="muted">${f.ch==='宅配'?'原箱、自備箱不收包材費。':'原箱、自備箱不收包材費，但超商要收寄件處理，請選大小。'}</div>`:''}
+    <div class="pchips" style="margin:4px 0 6px">${PACK_GROUPS.map(([g,l])=>`<button class="chip ${f.g===g?'on':''}" data-pg="${g}">${g==='proc'?'🔍 搜尋工序':l+' ▸'}</button>`).join('')}
+      ${pins.map((it,i)=>`<button class="chip ${f.pick===it.k?'on':''}" data-pin="${i}">⭐ ${esc(it.label)}${f.items[it.k]?` <b>×${f.items[it.k]}</b>`:''}</button>`).join('')}</div>
+    ${f.g==='proc'?`<div style="margin:6px 0;padding:8px;background:#f3f4f6;border-radius:10px">${procHead(f)}
+      ${packCidOk(f)?`<input id="pfPQ" type="search" placeholder="搜尋工序：品檢、貼標、紙板…" value="${esc(f.pq||'')}" autocomplete="off" style="width:100%;padding:10px;font-size:16px;border:1px solid var(--line);border-radius:8px;margin-top:4px">`:''}
+      <div id="procRes"></div>
+      <div class="muted" style="margin-top:6px">這批有做的工序都要填，數量填整批做了幾次。名稱照 ERP，登記的同仁直接照抄。</div></div>`:''}
+    ${f.g&&its?`<div class="pchips" style="margin:6px 0;padding:8px;background:#f3f4f6;border-radius:10px">${its.map((it,i)=>`<button class="chip ${f.pick===it.k?'on':''}" data-pi2="${i}">${esc(it.label)}${f.items[it.k]?` <b>×${f.items[it.k]}</b>`:''}</button>`).join('')}</div>
+      ${f.g==='other'?`<div class="muted">${f.ch==='宅配'?'原箱、廠商自備包材不收包材費。':'原箱、廠商自備包材不收包材費，但超商要收寄件處理，請選大小。'}</div>`:''}
       ${f.g==='box'&&f.ch!=='宅配'?'<div class="muted">特規A、B 比 XXL 大，超商寄不了，只有宅配能選。</div>':''}`:''}
     ${pick?`<div style="display:flex;align-items:center;margin:8px 0;gap:6px"><b style="flex:1">${esc(pick.label)}</b>
       <button class="btn gray" id="pfMinus" style="width:44px;padding:8px 0;font-size:20px">−</button>
@@ -1169,7 +1243,7 @@ function drawPackForm(){
       <button class="btn gray" id="pfPlus" style="width:44px;padding:8px 0;font-size:20px">＋</button>
       <button class="btn" id="pfAdd">加入</button></div>`:''}
     <div class="muted" style="margin-top:8px">③ 這筆（${esc(f.ch)}）</div>
-    <div class="pchips" style="margin:4px 0 10px">${Object.keys(f.items).length?Object.entries(f.items).map(([k,q])=>`<button class="chip" data-pdel="${k}">${esc(packLabel(k))} ×${q} ✕</button>`).join(''):'<span class="muted">還沒加入包材</span>'}</div>
+    <div class="pchips" style="margin:4px 0 10px">${Object.keys(f.items).length?Object.keys(f.items).map((k,i)=>`<button class="chip" data-pdel="${i}">${esc(packLabel(k))} ×${f.items[k]} ✕</button>`).join(''):'<span class="muted">還沒加入包材或工序</span>'}</div>
     <div style="display:flex;gap:8px"><button class="btn ok" id="pfSave" style="flex:1;${Object.keys(f.items).length?'':'opacity:.5'}" ${Object.keys(f.items).length?'':'disabled'}>${f.edit?'儲存修改':'儲存這筆'}</button><button class="btn gray" id="pfClear">清除</button></div>
   </div>`;
   const redraw=()=>drawPackForm();
@@ -1178,8 +1252,12 @@ function drawPackForm(){
     if(drop.length){toast(`${drop.map(packLabel).join('、')} 不能用在${ch}，已從這筆拿掉`,4000);drop.forEach(k=>delete f.items[k])}
     f.ch=ch;if(f.pick&&!packOk(PI[f.pick],ch))f.pick='';redraw()});
   box.querySelectorAll('[data-pg]').forEach(b=>b.onclick=()=>{f.g=f.g===b.dataset.pg?'':b.dataset.pg;f.pick='';redraw()});
-  box.querySelectorAll('[data-pi2]').forEach(b=>b.onclick=()=>{f.pick=b.dataset.pi2;f.q=1;redraw();const q=$('#pfQ');if(q)q.select()});
-  box.querySelectorAll('[data-pdel]').forEach(b=>b.onclick=()=>{delete f.items[b.dataset.pdel];redraw()});
+  box.querySelectorAll('[data-pi2]').forEach(b=>b.onclick=()=>{f.pick=its[+b.dataset.pi2].k;f.q=1;redraw();const q=$('#pfQ');if(q)q.select()});
+  box.querySelectorAll('[data-pdel]').forEach(b=>b.onclick=()=>{delete f.items[Object.keys(f.items)[+b.dataset.pdel]];redraw()});
+  box.querySelectorAll('[data-pin]').forEach(b=>b.onclick=()=>{f.g='';f.pick=pins[+b.dataset.pin].k;f.q=1;redraw();const q=$('#pfQ');if(q)q.select()});
+  const pq=$('#pfPQ');if(pq){pq.oninput=()=>{f.pq=pq.value;drawProcRes()};drawProcRes();if(!f.pq&&!pick)pq.focus()}
+  if($('#pfCust'))$('#pfCust').onchange=e2=>{f.cid=e2.target.value;f.pick='';redraw()};
+  if($('#pfCustSw'))$('#pfCustSw').onclick=()=>{f.cid='-';f.pick='';redraw()};
   const q=$('#pfQ'), qv=()=>{const v=Math.floor(Number(q.value));return v>0?Math.min(v,99999):0};
   if(q)q.oninput=()=>{f.q=q.value};
   if($('#pfMinus'))$('#pfMinus').onclick=()=>{f.q=Math.max(1,qv()-1);q.value=f.q};
@@ -1195,6 +1273,7 @@ function drawPackForm(){
     const eid=f.edit||(Date.now().toString(36)+Math.random().toString(36).slice(2,6));
     const entry=old?{ship:f.ch,items:{...f.items},by:old.by,byName:old.byName,at:old.at,editedBy:st.by,editedByName:st.byName,editedAt:Date.now()}:{ship:f.ch,items:{...f.items},...st,at:Date.now()};
     const meta=packMeta();
+    const cid=packCid(f);if(cid&&Object.keys(f.items).some(isProcK)){const c=(ERP.custs[packWh()]||[]).find(x=>x.id===cid);meta.cid=cid;if(c)meta.cname=c.name}
     // 一筆一個欄位（entries.<id>），兩個人同時存不會互相蓋掉（跟 seeding 一樣）
     try{await db.collection('pack_records').doc(packId(O.id)).set({...meta,status:'open',entries:{[eid]:entry}},{mergeFields:[...Object.keys(meta),'status','entries.'+eid]});
       PF=null;toast(old?'已儲存修改':`已存：${f.ch} ${packItemsTxt(entry.items)}`,3000);drawPackForm()}
@@ -1209,14 +1288,15 @@ function drawPackLower(){
       (packItemsTxt(x.items)?`<tr><td></td><td colspan="3" class="muted">${esc(packItemsTxt(x.items))}</td></tr>`:'')}).join('');
   const tm=t=>t?new Date(t).toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'';
   box.innerHTML=`<div class="card"><b style="font-size:17px">大加總</b>
-      <p class="muted" style="margin:2px 0 6px">外包裝（破壞袋、紙箱、原箱、自備箱）要等於單數；一單用兩箱會多出來，沒關係。託運單號空白的單算宅配；取消的單、併單副單不算。</p>
+      <p class="muted" style="margin:2px 0 6px">外包裝（破壞袋、紙箱、原箱、廠商自備包材）要等於單數；一單用兩箱會多出來，沒關係。託運單號空白的單算宅配；取消的單、併單副單不算。</p>
       <table class="lt"><tr><th>物流</th><th>應填</th><th>外包裝</th><th></th></tr>${rows||'<tr><td colspan="4" class="muted">沒有訂單</td></tr>'}</table></div>
     <h3 style="margin:14px 0 6px">已儲存（${es.length} 筆）</h3>
     ${es.map(x=>`<div class="card" style="display:flex;align-items:center;gap:6px"><div style="flex:1"><b>${esc(x.ship)}・${esc(packItemsTxt(x.items))}</b>
         <div class="muted">${esc(x.byName||x.by)} ${tm(x.at)}${x.editedAt?`・${esc(x.editedByName||x.editedBy)} ${tm(x.editedAt)} 修改`:''}</div></div>
         ${can?`<button class="btn gray" data-pe="${esc(x.id)}" style="padding:6px 10px;font-size:14px">編輯</button><button class="btn gray" data-px="${esc(x.id)}" style="padding:6px 10px;font-size:14px;color:var(--bad)">刪除</button>`:''}</div>`).join('')||'<div class="card muted">還沒有紀錄。</div>'}
+    ${es.length&&PK.cname?`<p class="muted">工序是 ERP 客戶「${esc(PK.cname)}」的工序名稱。</p>`:''}
     ${es.length?`<p class="muted">${PK.status==='registered'?'✓ 已登記 ERP':'登記 ERP：負責的同仁在播種系統「📋 包材待登記」找「'+esc(V.name+O.name)+'」。'}</p>`:''}`;
-  box.querySelectorAll('[data-pe]').forEach(b=>b.onclick=()=>{const x=es.find(y=>y.id===b.dataset.pe);if(!x)return;PF={ch:x.ship==='宅配'?'宅配':'超商',g:'',pick:'',q:1,items:{...x.items},edit:x.id};drawPackForm();window.scrollTo({top:0})});
+  box.querySelectorAll('[data-pe]').forEach(b=>b.onclick=()=>{const x=es.find(y=>y.id===b.dataset.pe);if(!x)return;PF={ch:x.ship==='宅配'?'宅配':'超商',g:'',pick:'',q:1,items:{...x.items},edit:x.id,cid:''};drawPackForm();window.scrollTo({top:0})});
   box.querySelectorAll('[data-px]').forEach(b=>b.onclick=async()=>{const x=es.find(y=>y.id===b.dataset.px);if(!x||!(await ask(`刪除這筆？\n${x.ship}・${packItemsTxt(x.items)}`,'刪除')))return;
     try{await db.collection('pack_records').doc(packId(O.id)).update({['entries.'+x.id]:FV.delete(),status:'open',taskId:packId(O.id),updatedAt:Date.now()});if(PF&&PF.edit===x.id)PF=null;toast('已刪除')}
     catch(err){toast('刪除失敗：'+err.message,5000)}});
