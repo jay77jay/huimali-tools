@@ -688,7 +688,8 @@ function buildSG(o){
   const aoa=[H];
   o.orders.filter(x=>!x.cancel).forEach(x=>x.items.forEach(it=>{
     const r=new Array(45).fill(null);
-    r[0]=x.no;r[1]='TWD';r[6]='待處理';r[7]=date;r[8]=V.ship;r[9]='已付款';r[13]=x.uid;
+    r[0]=x.no;r[1]='TWD';r[6]='待處理';r[7]=date;r[8]=(x.codes||[]).length?V.ship:'宅配';   // 託運單號空白＝宅配
+    r[9]='已付款';r[13]=x.uid;
     r[27]=x.no+'_'+x.name;r[28]=x.name;r[39]='庫存貨品';r[40]=it.sgSku||cleanSG(it.sku);r[41]=it.sgSku||cleanSG(it.sku);r[42]=0;r[43]=1;r[44]=x.oid;aoa.push(r)}));
   const ws=XLSX.utils.aoa_to_sheet(aoa,{cellDates:true});
   for(let i=2;i<=aoa.length;i++){const c=ws['H'+i];if(c){c.z='yyyy/mm/dd'}}
