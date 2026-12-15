@@ -1123,7 +1123,7 @@ function erpLoad(kind,key,fn){
   ERP.busy[kind+key]=true;
   fn().then(v=>{box[key]=v}).catch(e=>{box[key]=[];toast('讀取 ERP 失敗：'+e.message,5000)}).finally(()=>{delete ERP.busy[kind+key];drawPackForm()});
 }
-const erpCusts=async whName=>{const ws=await db.collection('warehouses').get(),w=ws.docs.find(d=>d.data().name===whName);if(!w)return [];   // customers.wh 是倉庫文件 ID
+const erpCusts=async whName=>{const ws=await db.collection('warehouses').where('name','==',whName).limit(1).get(),w=ws.docs[0];if(!w)return [];   // 只讀這個倉庫那一筆；customers.wh 是倉庫文件 ID
   const qs=await db.collection('customers').where('wh','==',w.id).get();return qs.docs.map(d=>({id:d.id,name:d.data().name||d.id}))};
 const erpProcs=async cid=>(await db.collection('customers').doc(cid).collection('processes').get()).docs.map(d=>({id:d.id,...d.data()}));
 const getProcPins=async cid=>{const d=await db.collection('pack_proc_pins').doc(cid).get();return (d.exists&&d.data().names)||[]};
