@@ -1649,7 +1649,10 @@ function markLbl(uids,had,old){
   S.lblDone={...(S.lblDone||{}),...m};
   db.collection(C.batches).doc(S.id).set({lblDone:m},{merge:true}).catch(e=>toast('列印紀錄沒存到：'+e.message,4000));
 }
-function browserPrint(list,onOk){
+// 2026-12-18：瀏覽器列印視窗會自己縮放／加邊界 → 標籤印出來縮成約 96%、往右下偏，對不到格線。網頁改不了這些設定，只能先講清楚
+async function browserPrint(list,onOk){
+  const phone=IS_IOS||/Android/i.test(navigator.userAgent);
+  if(!(await ask(`⚠ 瀏覽器列印容易印歪\n\n`+(phone?'手機的列印視窗多半不能調縮放和邊界，標籤很可能對不到格線。建議取消，等店裡電腦的送印程式開了再印。':'列印視窗請設定：\n・紙張：A4\n・邊界：無\n・縮放：100%（不要選「符合頁面大小」）')+`\n\n請先用普通紙印一張，對好格線再放標籤紙。`,'繼續列印')))return;
   $('#lblArea').innerHTML=lblCells(list);
   document.body.classList.add('lbl');
   // iPhone 的列印是非同步的，等列印視窗關掉（afterprint）才恢復畫面
@@ -1700,7 +1703,9 @@ $('#lblBtn').onclick=async()=>{
   const dir=`${V.name}${batchDay()}入`, name=`${dir}-籃子標籤${tag?'-'+tag:''}${sel.files.size<lblFileMap().size?'-補印':''}.pdf`;
   if(!(await agentUp())){
     toast('檢查店裡電腦…',5000);const up=await workerUp();$('#toast').style.display='none';
-    if(!up){toast(info+'（店裡電腦的送印程式沒開，改用瀏覽器列印）',4000);return browserPrint(list,ok)}
+    if(!up){   // 2026-12-18：以前只閃 4 秒提示就跳瀏覽器列印，同仁以為手機不能印
+      if(await ask(`店裡電腦的送印程式沒有回應，現在不能直接送印。\n\n請 Jay 在店裡電腦開啟 start-b2b-worker.bat（視窗 xintea-b2b-worker 要保持開著），約 1 分鐘後再按一次列印。\n\n${info}`,'改用瀏覽器列印'))return browserPrint(list,ok);
+      return}
     if(!(await ask(`${info}\n\n由店裡電腦送印到：${LBL_PRINT.printer}\n⚠ 請先確認「手送台」已放好 ${pages} 張厚紙，人不在印表機旁先別按。\n\n（檔案存到 Downloads\\${dir}\\）`,'送印'))){
       if(await ask('改用瀏覽器列印視窗？','瀏覽器列印'))browserPrint(list,ok);return}
     return remotePrint(list,info,dir+'/'+name,ok);
