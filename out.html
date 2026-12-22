@@ -253,7 +253,7 @@
     </div>
     <div class="card">
       <h3 style="margin-top:0" id="closeTitle">結案</h3>
-      <p class="muted" style="margin:0 0 8px">全部檢查完、包裹都交寄、沒有要取消的單，就可以結案。<br>・<b>會保留 30 天</b>：這次的出庫紀錄（訂單、檔案、檢查結果）。按清單下方「顯示已結案」找得到，30 天後自動刪除。<br>・<b>會刪掉</b>：這次出庫單上的件（已取消的單除外）在入庫那邊的紀錄（配籃、例外照片）。<br>・<b>結案後不能作廢</b>，重新開啟也救不回刪掉的紀錄。不在這次出庫單上的件不受影響。</p>
+      <p class="muted" style="margin:0 0 8px">全部檢查完、包裹都交寄，就可以結案。<b>有取消的單，先到「訂單」按「🚫 取消這單」再結案</b>，衣服才會留在籃內、下次再出。<br>・<b>會保留 30 天</b>：這次的出庫紀錄（訂單、檔案、檢查結果）。按清單下方「顯示已結案」找得到，30 天後自動刪除。<br>・<b>會刪掉</b>：這次出庫單上的件（已取消的單除外）在入庫那邊的紀錄（配籃、例外照片）。<br>・<b>結案後不能作廢</b>，重新開啟也救不回刪掉的紀錄。不在這次出庫單上的件不受影響。</p>
       <button class="btn gray" id="closeOutBtn">結案</button>
     </div>
     <div class="card" id="voidCard">
@@ -1061,7 +1061,7 @@ document.getElementById('toggleClosed').onclick=e=>{e.preventDefault();showClose
 document.getElementById('closeOutBtn').onclick=async()=>{
   const on=!O.closed, act=O.orders.filter(o=>!o.cancel), left=act.filter(o=>!O.packed[ky(o)]).length;
   if(!(await ask(on?`把 ${O.name} 結案？`+(left&&!O.void?`\n\n⚠️ 還有 ${left} 張單沒檢查。`:'')+(!O.void&&packShort()?`\n\n📦 包材紀錄${packN()?`還差 ${packShort()} 單`:'還沒填'}（「📦 包材」分頁）。`:'')+
-    (O.void||O.purged?'':`\n\n🧹 會刪掉：這次出庫單上的件（已取消的單除外）在入庫那邊的紀錄（配籃、例外照片）。結案後不能作廢，重新開啟也救不回來。`)+`\n\n📁 會保留 30 天：這次的出庫紀錄（可重新下載檔案、檢查 7-11 單號重複），之後自動刪除。`:`重新開啟 ${O.name}？`,on?'結案':'重新開啟')))return;
+    (O.void||O.purged?'':`\n\n🧹 會刪掉：這次出庫單上的件（已取消的單除外）在入庫那邊的紀錄（配籃、例外照片）。結案後不能作廢，重新開啟也救不回來。\n\n🚫 有取消的單嗎？請先按「取消這單」再結案，衣服才會留在籃內。`)+`\n\n📁 會保留 30 天：這次的出庫紀錄（可重新下載檔案、檢查 7-11 單號重複），之後自動刪除。`:`重新開啟 ${O.name}？`,on?'結案':'重新開啟')))return;
   if(on&&!O.void&&!O.purged){toast('清理入庫紀錄中…',10000);
     try{const r=await purgeShipped(O);await db.collection(C.out).doc(O.id).update({purged:true,purgedAt:Date.now(),purgeInfo:r});toast(`已清理 ${r.items} 件${r.batches?`，${r.batches} 個入庫批次全部出完已刪除`:''}`,4000)}
     catch(e){toast('清理失敗：'+e.message,5000);return}}
