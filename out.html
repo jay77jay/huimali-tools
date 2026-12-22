@@ -468,15 +468,15 @@ async function fixSku(orders){
   return n;
 }
 /* 產生出庫時「無紀錄」的件（當時索引不見），現在找得到入庫資料 → 補記成這次出貨，查籃子／舊籃才不會以為還在籃子 */
-async function fixNone(orders,outId,outName,purged){
-  // 結案清理過的出庫：入庫紀錄應該都刪了，還找得到＝後來又被建回來（沒有已出貨記號）→ 全部的件都檢查，不只「無紀錄」
-  const L=orders.filter(o=>!o.cancel).flatMap(o=>o.items.filter(it=>it.s==='none'||purged).map(it=>({o,it})));
+async function fixNone(orders,outId,outName){
+  // 只自動補「無紀錄」的件；其他（結案清理後又被建回來的）可能是後來才補到的貨，要人確認 → 用「對帳」
+  const L=orders.filter(o=>!o.cancel).flatMap(o=>o.items.filter(it=>it.s==='none').map(it=>({o,it})));
   if(!L.length) return 0;
   const ds=await Promise.all(L.map(({it})=>db.collection(C.items).doc(it.id).get()));
   const ops=[];let n=0;
   L.forEach(({o,it},i)=>{const d=ds[i];if(!d.exists)return;const x=d.data();if(vOf(x)!==VID)return;
     if(x.shipped&&x.outId&&x.outId!==outId)return;   // 別次出庫已經出過
-    if(it.s==='none'){it.s='ok';it.box=x.box;n++}
+    it.s='ok';it.box=x.box;n++;
     if(!x.shipped)ops.push(db.collection(C.items).doc(it.id))});
   orders.forEach(o=>{if(o.status==='none'&&o.items.every(it=>it.s!=='none'))o.status='ok';if(o.partial&&o.items.every(it=>it.s!=='none'))o.partial=false});
   for(const part of chunk(ops,400)){const b=db.batch();part.forEach(r=>b.set(r,{shipped:true,outId,outName},{merge:true}));await b.commit()}
@@ -1001,7 +1001,8 @@ async function purgeShipped(o){
   return {items:mine.length,batches:gone};
 }
 /* ===== 對帳：出庫紀錄有出、入庫資料卻沒有「已出貨」記號的件 =====
-   sure＝商品 id 相同，一定是同一件（預設勾選）；
+   sure＝商品 id 相同、出庫前就入庫、當時有到貨、那張單檢查過（預設勾選）；
+   chk＝id 相同但上面有一項不符（例如出庫時還沒到、後來才補到，衣服可能真的在籃內 → 不預勾，寫出原因）；
    maybe＝id 不同，但同客人＋同商品編號、出庫前就入庫、還在籃內（客人可能買兩件一樣的 → 不預勾，由人確認） */
 async function findStale(){
   const [oq,iq,bq]=await Promise.all([C.out,C.items,C.batches].map(c=>db.collection(c).where('v','==',VID).get()));
@@ -1010,23 +1011,27 @@ async function findStale(){
   const items=new Map(iq.docs.map(d=>[d.id,{id:d.id,...d.data()}])), open=[...items.values()].filter(x=>!x.shipped);
   const k=(uid,sku)=>uid+'|'+cleanSG(sku), byK={};open.forEach(x=>(byK[k(x.uid,x.sku)]=byK[k(x.uid,x.sku)]||[]).push(x));
   const sure=new Map(), maybe=new Map();
-  for(const o of outs)for(const od of o.orders)if(!od.cancel)for(const it of od.items){const x=items.get(it.id);if(x&&!x.shipped&&!sure.has(x.id))sure.set(x.id,{x,o,od})}
+  for(const o of outs)for(const od of o.orders)if(!od.cancel)for(const it of od.items){const x=items.get(it.id);if(!x||x.shipped||sure.has(x.id))continue;
+    const t=ms((bt[x.bid]||{}).createdAt), why=[it.s==='miss'?'出庫時還沒到貨':'',it.s==='shipped'?'出庫時標示已出過':'',!t||t>=ms(o.createdAt)?'出庫之後才入庫':'',!(o.packed||{})[ky(od)]?'那張單沒檢查':''].filter(Boolean).join('、');
+    sure.set(x.id,{x,o,od,why})}
   for(const o of outs){const kept=new Set(o.orders.flatMap(od=>(od.keep||[]).map(i=>i.id)));   // 當時就註明留在籃子的不算
     for(const od of o.orders)if(!od.cancel)for(const it of od.items){if(items.has(it.id))continue;
       (byK[k(od.uid,it.sku)]||[]).forEach(x=>{if(sure.has(x.id)||maybe.has(x.id)||kept.has(x.id))return;
         const t=ms((bt[x.bid]||{}).createdAt);if(t&&t<ms(o.createdAt))maybe.set(x.id,{x,o,od})})}}
   const rcv={};await Promise.all([...new Set([...maybe.values()].map(m=>m.x.bid))].map(async b=>{const d=await db.collection(C.state).doc(b).get();rcv[b]=(d.data()||{}).rcv||{}}));
-  return {outs:outs.length,bt,sure:[...sure.values()],maybe:[...maybe.values()].filter(m=>(rcv[m.x.bid]||{})[m.x.id]>0)};
+  const all=[...sure.values()];
+  return {outs:outs.length,sure:all.filter(m=>!m.why),chk:all.filter(m=>m.why),maybe:[...maybe.values()].filter(m=>(rcv[m.x.bid]||{})[m.x.id]>0)};
 }
 let REC=null;
 $('#recGo').onclick=async e=>{e.preventDefault();REC=null;
   $('#recYes').style.display='none';$('#recOut').innerHTML='<div class="muted">比對中…</div>';$('#mRec').classList.add('on');
-  try{const R=await findStale();REC=[...R.sure,...R.maybe];
+  try{const R=await findStale();REC=[...R.sure,...R.chk,...R.maybe];
     const row=(m,i,on)=>`<label class="it" style="cursor:pointer"><input type="checkbox" data-r="${i}" ${on?'checked':''} style="width:22px;height:22px;flex:none"><img src="${esc(m.x.img)}" loading="lazy" onerror="this.style.visibility='hidden'">
-      <div class="tx"><b>${esc(m.x.uid)}</b> ${esc(m.od.name||'')}<br>${esc(m.x.sku)}<br><span class="muted">出庫 ${esc(m.o.name)} 單 ${esc(m.od.no??'')} ・ 入庫 ${esc(m.x.box)}</span></div></label>`;
+      <div class="tx"><b>${esc(m.x.uid)}</b> ${esc(m.od.name||'')}<br>${esc(m.x.sku)}<br><span class="muted">出庫 ${esc(m.o.name)} 單 ${esc(m.od.no??'')} ・ 入庫 ${esc(m.x.box)}</span>${m.why?`<br><b style="color:var(--bad)">${esc(m.why)}</b>`:''}</div></label>`;
     $('#recOut').innerHTML=`<p class="muted">比對了 ${R.outs} 次出庫（結案超過 ${KEEP_DAYS} 天的已刪除，比不到）。</p>`+
       (R.sure.length?`<b>確定已出庫 ${R.sure.length} 件</b><div class="list">${R.sure.map((m,i)=>row(m,i,true)).join('')}</div>`:'')+
-      (R.maybe.length?`<div class="warnbox" style="margin-top:10px">⚠️ <b>可能已出庫 ${R.maybe.length} 件</b>：同客人、同商品，但系統編號不同。客人可能買了兩件一樣的，<b>請先到架上確認籃子裡沒有，再打勾</b>。</div><div class="list">${R.maybe.map((m,i)=>row(m,R.sure.length+i,false)).join('')}</div>`:'')+
+      (R.chk.length?`<div class="warnbox" style="margin-top:10px">⚠️ <b>要確認 ${R.chk.length} 件</b>：出庫單有這件，但當時可能沒有真的寄出（原因寫在每件下面）。<b>請先到架上確認籃子裡沒有，再打勾</b>。</div><div class="list">${R.chk.map((m,i)=>row(m,R.sure.length+i,false)).join('')}</div>`:'')+
+      (R.maybe.length?`<div class="warnbox" style="margin-top:10px">⚠️ <b>可能已出庫 ${R.maybe.length} 件</b>：同客人、同商品，但系統編號不同。客人可能買了兩件一樣的，<b>請先到架上確認籃子裡沒有，再打勾</b>。</div><div class="list">${R.maybe.map((m,i)=>row(m,R.sure.length+R.chk.length+i,false)).join('')}</div>`:'')+
       (REC.length?'':'<div class="empty">沒有問題，全部對得上 ✓</div>');
     $('#recYes').style.display=REC.length?'':'none';
   }catch(err){$('#recOut').innerHTML=`<div class="empty">對帳失敗：${esc(err.message)}</div>`}};
@@ -1085,7 +1090,7 @@ async function openOut(id){
   let fixed=false;
   unsub.push(db.collection(C.out).doc(id).onSnapshot(d=>{if(!d.exists)return;O={id,...d.data()};renderOut();
     if(!fixed&&!O.void){fixed=true;const oo=JSON.parse(JSON.stringify(O.orders));
-      fixNone(oo,id,O.name,!!O.purged).then(k=>fixSku(oo).then(n=>n+k)).then(n=>{if(n&&O&&O.id===id)return db.collection(C.out).doc(id).update({orders:oo})}).catch(e=>{console.warn(e);toast('補入庫資訊（括弧編號、廠商備註）失敗：'+e.message,6000)})}}));
+      fixNone(oo,id,O.name).then(k=>fixSku(oo).then(n=>n+k)).then(n=>{if(n&&O&&O.id===id)return db.collection(C.out).doc(id).update({orders:oo})}).catch(e=>{console.warn(e);toast('補入庫資訊（括弧編號、廠商備註）失敗：'+e.message,6000)})}}));
   PK=null;PKL=false;PF=null;
   unsub.push(db.collection('pack_records').doc(packId(id)).onSnapshot(d=>{PK=d.exists?d.data():null;PKL=true;renderPack()},e=>{PKL=true;console.warn(e);toast('讀取包材紀錄失敗：'+e.message,5000)}));
   $('#tabs').style.display='flex';$('#backBtn').style.display='inline-block';show('orders');
