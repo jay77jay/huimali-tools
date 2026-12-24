@@ -979,17 +979,20 @@ async function delFile(i){
 }
 
 async function showList(){
-  stopListen(); S=null;
+  stopListen(); S=null; openSeq++;
   $('#tabs').style.display='none';$('#backBtn').style.display='none';$('#prog').textContent='';$('#title').textContent=V.name+' 入庫配籃';
   show('list');
   $('#whoami').innerHTML=`登入：${esc(me())}　<a href="#" id="logout">登出</a>`;
   $('#logout').onclick=e=>{e.preventDefault();auth.signOut()};
   $('#toOut').href='./out.html?v='+VID;$('#toVendor').onclick=e=>{e.preventDefault();showVendors()};
-  $('#batchList').innerHTML='<div class="empty">讀取中…</div>';showBoxBtns();wtCard();BQ_LINES={};
+  // 從批次返回：先留著剛才的清單（可以直接點），背景讀到最新的再換掉
+  const lk=VID+'|'+showClosed;if($('#batchList').dataset.k!==lk||!$('#batchList [data-id]'))$('#batchList').innerHTML='<div class="empty">讀取中…</div>';
+  $('#batchList').dataset.k=lk;showBoxBtns();wtCard();BQ_LINES={};
   try{
     const qs=await db.collection(C.batches).where('v','==',VID).get();
     const ts=b=>b.createdAt&&b.createdAt.toDate?b.createdAt.toDate().getTime():0;
     WT_B=qs.docs.map(d=>({id:d.id,...d.data()}));
+    if($('#batchList').dataset.k!==lk)return;   // 讀取途中換了廠商或切換已結案：用新的那次
     const arr=WT_B.filter(b=>showClosed||!b.closed).sort((a,b)=>ts(b)-ts(a)).slice(0,40);
     $('#batchList').innerHTML=arr.length?arr.map(b=>{
       const pct=b.qty?Math.round(b.done/b.qty*100):0;
@@ -1097,13 +1100,21 @@ async function fixVnLines(id){
     const nx=cur.map(l=>{const f=fix(l);if(f!==l)n++;return f});if(n){tx.set(lr,{lines:nx});tx.update(db.collection(C.batches).doc(id),{indexed:false})}});
   if(n){S.lines=(await db.collection(C.lines).doc(id).get()).data().lines;toast(`已修正 ${n} 行：廠商備註從品名拆開`,3500)}
 }
+let openSeq=0;   // 連點兩批、或還沒開好就返回：只認最後一次
 async function openBatch(id){
-  stopListen();
-  $('#batchList').innerHTML='<div class="empty">開啟中…</div>';
-  const [bd,ld]=await Promise.all([db.collection(C.batches).doc(id).get(),db.collection(C.lines).doc(id).get()]);
+  stopListen();const seq=++openSeq;
+  const card=[...$('#batchList').querySelectorAll('[data-id]')].find(x=>x.dataset.id===id);if(card)card.style.background='#e0e7ff';toast('開啟中…',15000);
+  // 這支手機看過的批次先用手機裡存的內容打開，同時跟資料庫拿最新的；沒看過的才要等
+  const refs=[db.collection(C.batches).doc(id),db.collection(C.lines).doc(id)], local=Promise.all(refs.map(r=>r.get({source:'cache'}))), fresh=Promise.all(refs.map(r=>r.get()));fresh.catch(()=>{});
+  let bd,ld,cached=false;
+  try{[bd,ld]=await local;cached=bd.exists&&ld.exists}catch(e){}
+  if(seq!==openSeq)return;
+  try{if(!cached)[bd,ld]=await fresh}catch(e){if(seq===openSeq){if(card)card.style.background='';toast('開啟失敗：'+e.message,5000)}return}
+  if(seq!==openSeq)return;
+  toast('',1);if(card)card.style.background='';
   if(!bd.exists||!ld.exists){toast('找不到這個批次');return showList()}
-  S={id,...bd.data(),lines:ld.data().lines,rcv:{},ex:[],lst:{}};S.locked=!!S.locked;
-  await fixVnLines(id).catch(e=>console.warn(e));
+  const my=S={id,...bd.data(),lines:ld.data().lines,rcv:{},ex:[],lst:{}};S.locked=!!S.locked;
+  if(!cached){await fixVnLines(id).catch(e=>console.warn(e));if(S!==my)return}
   myLog=[];curBox='ALL';curJp='ALL';curSize='ALL';curColor='ALL';query='';
   $('#tabs').style.display='flex';$('#backBtn').style.display='inline-block';
   // 即時同步：配籃進度、例外、學習
@@ -1114,6 +1125,12 @@ async function openBatch(id){
     if(exFirst&&!q.metadata.fromCache){exFirst=false;fixExNo(id).catch(e=>console.warn(e))}}));
   unsub.push(db.collection(C.batches).doc(id).onSnapshot(d=>{if(d.exists&&S&&S.id===id){S.name=d.data().name;S.files=d.data().files;S.closed=d.data().closed;S.locked=!!d.data().locked;S.lblDone=d.data().lblDone||{};S.repShared=d.data().repShared||0;render(false)}}));
   render();show('match');showBoxBtns();
+  if(cached){const old=my.lines;   // 補上最新的入庫單內容；這段時間在這支手機上改過就不蓋
+    try{const [b2,l2]=await fresh;if(S!==my)return;
+      if(!b2.exists||!l2.exists){toast('找不到這個批次（可能已被刪除）',4000);return showList()}
+      if(my.lines===old){const nl=l2.data().lines;if(JSON.stringify(nl)!==JSON.stringify(old)){my.lines=nl;render()}
+        await fixVnLines(id);if(S===my&&my.lines!==nl)render()}}catch(e){console.warn(e)}
+    if(S!==my)return}
   loadPrior().catch(e=>console.warn(e));
 }
 
@@ -1158,16 +1175,18 @@ async function syncIndex(){   // 把入庫批次的每一件建成 huimali_items
   }
 }
 async function loadPrior(){
-  const id=S.id; await syncIndex(); if(!S||S.id!==id) return;
+  const cur=S,id=S.id; await syncIndex(); if(S!==cur) return;
   const uids=[...new Set(S.lines.map(l=>l.uid))], items=[];
-  for(const part of chunk(uids,30)){const qs=await db.collection(C.items).where('uid','in',part).get();qs.docs.forEach(d=>items.push({id:d.id,...d.data()}))}
+  for(const part of chunk(uids,30)){const qs=await db.collection(C.items).where('uid','in',part).get();
+    if(S!==cur) return;   // 已經離開這一批：剩下的不用查，不然下一批會排在後面等
+    qs.docs.forEach(d=>items.push({id:d.id,...d.data()}))}
   const other=items.filter(x=>x.bid!==id&&!x.shipped&&vOf(x)===VID);
   const bids=[...new Set(other.map(x=>x.bid))], st={};
   await Promise.all(bids.map(async b=>{const d=await db.collection(C.state).doc(b).get();st[b]=(d.data()||{}).rcv||{}}));
   const P={};
   other.forEach(x=>{const p=P[x.uid]=P[x.uid]||{n:0,wait:0,boxes:new Set()};if((st[x.bid]||{})[x.id]>0){p.n++;p.boxes.add(x.box)}else p.wait++});
   Object.keys(P).forEach(k=>{if(!P[k].n)delete P[k]});
-  if(!S||S.id!==id) return;
+  if(S!==cur) return;
   S.prior=P; render(false);
 }
 const priorNote=uid=>{const p=S.prior&&S.prior[uid];return p?`<div style="margin-top:8px;background:rgba(255,255,255,.95);color:#1d2330;border-radius:10px;padding:8px;font-size:16px;font-weight:700">🧺 已經有舊籃（${p.n} 件，${[...p.boxes].map(esc).join('、')}）→ 放進同一籃，不要開新籃</div>`:''};
@@ -1926,7 +1945,7 @@ $('#delBatchBtn').onclick=async()=>{
     `\n\n只是不想看到的話，用「結案」就好（可以找回）。`,'下一步')))return;
   const typed=prompt('確定刪除請輸入：刪除');if(typed!=='刪除'){toast('已取消');return}
   try{
-    stopListen();
+    stopListen();$('#batchList').innerHTML='';
     const items=await db.collection(C.items).where('bid','==',id).get();
     const refs=[...items.docs.filter(x=>!x.data().shipped).map(x=>db.collection(C.items).doc(x.id))];
     for(const c of [C.ex,C.sgx]){const q=await db.collection(c).where('bid','==',id).get();refs.push(...q.docs.map(x=>db.collection(c).doc(x.id)))}

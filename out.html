@@ -1128,9 +1128,13 @@ async function showList(){
   stopListen();O=null;PV=null;$('#tabs').style.display='none';$('#backBtn').style.display='none';$('#title').textContent=V.name+' 出庫';$('#prog').textContent='';
   show('list');$('#whoami').innerHTML=`登入：${esc(me())}　<a href="#" id="logout">登出</a>`;$('#logout').onclick=e=>{e.preventDefault();auth.signOut()};
   $('#toIn').href='./?v='+VID;$('#toVendor').onclick=e=>{e.preventDefault();showVendors()};
-  $('#outList').innerHTML='<div class="empty">讀取中…</div>';
+  // 從出庫返回：先留著剛才的清單（可以直接點），背景讀到最新的再換掉
+  const lk=VID+'|'+showClosed;if($('#outList').dataset.k!==lk||!$('#outList [data-id]'))$('#outList').innerHTML='<div class="empty">讀取中…</div>';
+  $('#outList').dataset.k=lk;
   try{
     const qs=await db.collection(C.out).where('v','==',VID).get();
+    if($('#outList').dataset.k!==lk)return;   // 讀取途中換了廠商或切換已結案：用新的那次
+    OUTS=new Map(qs.docs.map(d=>[d.id,d]));
     const ts=x=>x.data().createdAt&&x.data().createdAt.toDate?x.data().createdAt.toDate().getTime():0;
     autoClean(qs.docs).then(n=>{if(n)toast(`已自動清除 ${n} 筆超過 ${KEEP_DAYS} 天的出庫紀錄`,3000)}).catch(e=>console.warn(e));
     const docs=qs.docs.filter(d=>showClosed||!d.data().closed).sort((a,b)=>ts(b)-ts(a)).slice(0,30);
@@ -1141,15 +1145,19 @@ async function showList(){
     $('#outList').querySelectorAll('[data-id]').forEach(el=>el.onclick=()=>openOut(el.dataset.id));
   }catch(e){$('#outList').innerHTML=`<div class="empty">讀取失敗：${esc(e.message)}</div>`}
 }
+let OUTS=new Map();   // 清單讀到的出庫內容：點下去先用這份畫，馬上換成即時的
 async function openOut(id){
   stopListen();
+  PK=null;PKL=false;PF=null;
+  const pre=OUTS.get(id);O=pre?{id,...pre.data()}:null;
+  if(!O){$('#odSum').innerHTML='';$('#odList').innerHTML='<div class="empty">讀取中…</div>'}
+  $('#tabs').style.display='flex';$('#backBtn').style.display='inline-block';show('orders');
+  if(O)renderOut();
   let fixed=false;
   unsub.push(db.collection(C.out).doc(id).onSnapshot(d=>{if(!d.exists)return;O={id,...d.data()};renderOut();
     if(!fixed&&!O.void){fixed=true;const oo=JSON.parse(JSON.stringify(O.orders));
-      fixNone(oo,id,O.name,!!O.purged).then(k=>fixSku(oo).then(n=>n+k)).then(n=>{if(n&&O&&O.id===id)return db.collection(C.out).doc(id).update({orders:oo})}).catch(e=>{console.warn(e);toast('補入庫資訊（括弧編號、廠商備註）失敗：'+e.message,6000)})}}));
-  PK=null;PKL=false;PF=null;
+      fixNone(oo,id,O.name,!!O.purged).then(k=>O&&O.id===id?fixSku(oo).then(n=>n+k):0).then(n=>{if(n&&O&&O.id===id)return db.collection(C.out).doc(id).update({orders:oo})}).catch(e=>{console.warn(e);toast('補入庫資訊（括弧編號、廠商備註）失敗：'+e.message,6000)})}}));
   unsub.push(db.collection('pack_records').doc(packId(id)).onSnapshot(d=>{PK=d.exists?d.data():null;PKL=true;renderPack()},e=>{PKL=true;console.warn(e);toast('讀取包材紀錄失敗：'+e.message,5000)}));
-  $('#tabs').style.display='flex';$('#backBtn').style.display='inline-block';show('orders');
 }
 function renderOut(){
   if(!O) return;
