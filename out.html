@@ -281,6 +281,12 @@
   <p class="muted" id="lkMsg" style="color:var(--bad)"></p>
   <div class="row"><button class="btn gray" id="lkCancel">取消</button><button class="btn" id="lkGo">讀取</button></div>
 </div></div>
+<div class="modal" id="mUn"><div class="sheet">
+  <h2 id="unTitle"></h2>
+  <p class="muted" style="margin:0 0 6px">結案前每張都要選：<b>這包有沒有寄出？</b>不確定的先按「先不結案」，查託運單或問廠商。</p>
+  <div id="unList"></div>
+  <div class="row"><button class="btn gray" id="unNo">先不結案</button><button class="btn" id="unYes">下一步</button></div>
+</div></div>
 <div class="modal" id="mRec"><div class="sheet" style="max-height:85vh;overflow:auto">
   <h2>對帳：已出庫卻還在籃內</h2>
   <div id="recOut"></div>
@@ -635,7 +641,7 @@ function orderCard(o,{preview=false,packed=false}={}){
     ${o.keep.length?`<div class="keep"><b>留在籃子（這次不出）${o.keep.length} 件：</b><div class="list">${o.keep.map(k=>`<div class="it"><img src="${esc(k.img)}" loading="lazy" onerror="this.style.visibility='hidden'"><div class="tx">${esc(dn(k))}</div></div>`).join('')}</div></div>`:''}
     <div class="row" style="margin-top:8px;display:flex;gap:8px">
       ${preview?`<button class="btn ${o.cancel?'ok':'gray'}" data-act="cancel">${o.cancel?'恢復出貨':'取消（不出）'}</button>`
-               :o.cancel?(o.cancelAt?`<span class="muted" style="flex:1">🚫 ${esc(o.cancelBy||'')} ${new Date(o.cancelAt).toLocaleString('zh-TW')} 取消，SG 出庫檔不會有這單</span>${O.void?'':'<button class="btn gray" data-act="late">恢復出貨</button>'}`:'')
+               :o.cancel?(o.cancelAt?`<span class="muted" style="flex:1">🚫 ${esc(o.cancelBy||'')} ${new Date(o.cancelAt).toLocaleString('zh-TW')} 取消${o.cancelWhy?`：${esc(o.cancelWhy)}`:''}，SG 出庫檔不會有這單</span>${O.void?'':'<button class="btn gray" data-act="late">恢復出貨</button>'}`:'')
                :(o.mergeInto?'<span class="muted" style="flex:1">併到主單一起核對</span>':`<button class="btn ${packed?'gray':'ok'}" data-act="check" style="flex:1">${packed?'✅ 已檢查（查看）':'📷 掃描核對'}</button>`)+(O.void?'':'<button class="btn gray" data-act="late">🚫 取消這單</button>')}
     </div></div>`;
 }
@@ -1060,14 +1066,62 @@ async function autoClean(docs){
   return old.length;
 }
 document.getElementById('toggleClosed').onclick=e=>{e.preventDefault();showClosed=!showClosed;showList()};
+/* ===== 結案前：沒檢查的單逐張選「已寄出」或「沒寄出＋原因」 =====
+   已寄出 → 補成已檢查；沒寄出 → 當成取消（件改回還沒出貨，留在籃內下次再出） */
+const WHY=['客人取消','缺貨','延後出貨','其他'];
+const unchecked=o=>o.orders.filter(x=>!x.cancel&&!(o.packed||{})[ky(x)]);
+function askUnchecked(list){return new Promise(res=>{
+  const pick={};
+  $('#unTitle').textContent=`還有 ${list.length} 張單沒檢查`;
+  $('#unList').innerHTML=list.map(o=>{const main=o.mergeInto&&O.orders.find(x=>ky(x)===o.mergeInto);
+    return `<div data-un="${esc(ky(o))}" style="border-top:1px solid var(--line);padding:10px 0">
+      <div><b style="font-size:18px">單 ${esc(o.no)}</b>　<b>${esc(o.uid)}</b> ${esc(o.name)}</div>
+      <div class="muted">託運單 ${esc((o.codes||[]).join('、')||'（無，宅配）')}${main?` ・ 併在單 ${esc(main.no)} 那包`:''}</div>
+      <div class="muted">${o.items.map(it=>esc(dn(it))+(it.s==='miss'?' <b style="color:var(--bad)">出庫時還沒到貨</b>':'')).join('<br>')}</div>
+      <div style="display:flex;gap:8px;margin-top:8px"><button class="btn gray" data-c="sent" style="flex:1">已寄出，忘了按</button><button class="btn gray" data-c="no" style="flex:1">沒寄出</button></div>
+      <div data-why style="display:none;margin-top:8px"><select><option value="">選原因…</option>${WHY.map(w=>`<option>${w}</option>`).join('')}</select>
+        <input type="text" maxlength="60" placeholder="補充說明（選「其他」時必填）" style="margin-top:6px"></div></div>`}).join('');
+  const done=v=>{$('#mUn').classList.remove('on');res(v)};
+  $('#unList').querySelectorAll('[data-un]').forEach(el=>el.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>{
+    pick[el.dataset.un]=b.dataset.c;el.style.background='';
+    el.querySelectorAll('[data-c]').forEach(x=>x.className='btn '+(x!==b?'gray':b.dataset.c==='sent'?'ok':'bad'));
+    el.querySelector('[data-why]').style.display=b.dataset.c==='no'?'':'none'}));
+  $('#unNo').onclick=()=>done(null);
+  $('#unYes').onclick=()=>{const out=[];let bad=null;
+    $('#unList').querySelectorAll('[data-un]').forEach(el=>{const k=el.dataset.un,c=pick[k],w=el.querySelector('select').value,t=el.querySelector('input').value.trim();
+      const ok=c==='sent'||(c==='no'&&w&&(w!=='其他'||t));el.style.background=ok?'':'#fee2e2';if(!ok&&!bad)bad=el;
+      out.push({k,sent:c==='sent',why:c==='no'?(w==='其他'?t:w+(t?`（${t}）`:'')):''})});
+    if(bad){bad.scrollIntoView({block:'center'});return toast('紅色的單還沒選好（沒寄出要選原因）',3000)}
+    done(out)};
+  $('#mUn').classList.add('on')})}
+async function applyUnchecked(outId,picks){   // 一次寫完：要嘛全部成功，要嘛都沒改
+  await db.runTransaction(async tx=>{
+    const ref=db.collection(C.out).doc(outId), x=(await tx.get(ref)).data(), oo=JSON.parse(JSON.stringify(x.orders)), packed={...(x.packed||{})};
+    const now=new Set(unchecked(x).map(ky));
+    if(x.void||x.purged||now.size!==picks.length||picks.some(p=>!now.has(p.k)))throw new Error('別台裝置剛改過這次出庫，請再按一次結案');
+    const noSend=oo.filter(o=>picks.some(p=>p.k===ky(o)&&!p.sent)), ids=[...new Set(noSend.flatMap(o=>o.items.map(it=>it.id)))];
+    const ds=await Promise.all(ids.map(id=>tx.get(db.collection(C.items).doc(id))));
+    picks.forEach(p=>{const o=oo.find(y=>ky(y)===p.k);
+      if(p.sent){packed[p.k]=true;o.lateOk={by:me(),at:Date.now()}}
+      else{o.cancel=true;o.cancelAt=Date.now();o.cancelBy=me();o.cancelWhy=p.why}});
+    ds.forEach(d=>{if(d.exists&&d.data().outId===outId)tx.update(db.collection(C.items).doc(d.id),{shipped:false,outId:FV.delete(),outName:FV.delete()})});
+    tx.update(ref,{orders:oo,packed})});
+}
 document.getElementById('closeOutBtn').onclick=async()=>{
+  // 沒檢查的單先逐張處理（作廢、已清理過的不用）
+  const un=!O.closed&&!O.void&&!O.purged?unchecked(O):[], oid=O.id;let picks=[];
+  if(un.length){picks=await askUnchecked(un);if(!picks||!O||O.id!==oid)return}
+  const noSend=un.filter(o=>picks.some(p=>p.k===ky(o)&&!p.sent));
   const on=!O.closed, act=O.orders.filter(o=>!o.cancel), left=act.filter(o=>!O.packed[ky(o)]).length;
-  if(!(await ask(on?`把 ${O.name} 結案？`+(left&&!O.void?`\n\n⚠️ 還有 ${left} 張單沒檢查。`:'')+(!O.void&&packShort()?`\n\n📦 包材紀錄${packN()?`還差 ${packShort()} 單`:'還沒填'}（「📦 包材」分頁）。`:'')+
+  if(!(await ask(on?`把 ${O.name} 結案？`+(un.length?`\n\n沒檢查的 ${un.length} 張：\n・已寄出，補成已檢查：${un.length-noSend.length} 張\n・沒寄出，衣服留在籃內：${noSend.length} 張${noSend.length?`（單 ${noSend.map(o=>o.no).join('、')}）\n\n⚠️ SG 出庫檔如果已經上傳，沒寄出的單要到 SG 手動刪掉。`:''}`:left&&!O.void?`\n\n⚠️ 還有 ${left} 張單沒檢查。`:'')+(!O.void&&packShort()?`\n\n📦 包材紀錄${packN()?`還差 ${packShort()} 單`:'還沒填'}（「📦 包材」分頁）。`:'')+
     (O.void||O.purged?'':`\n\n🧹 會刪掉：這次出庫單上的件（已取消的單除外）在入庫那邊的紀錄（配籃、例外照片）。結案後不能作廢，重新開啟也救不回來。\n\n🚫 有取消的單嗎？請先按「取消這單」再結案，衣服才會留在籃內。`)+`\n\n📁 會保留 30 天：這次的出庫紀錄（可重新下載檔案、檢查 7-11 單號重複），之後自動刪除。`:`重新開啟 ${O.name}？`,on?'結案':'重新開啟')))return;
+  if(!O||O.id!==oid)return;
   if(on&&!O.void&&!O.purged){toast('清理入庫紀錄中…',10000);
-    try{const r=await purgeShipped(O);await db.collection(C.out).doc(O.id).update({purged:true,purgedAt:Date.now(),purgeInfo:r});toast(`已清理 ${r.items} 件${r.batches?`，${r.batches} 個入庫批次全部出完已刪除`:''}`,4000)}
+    try{if(picks.length)await applyUnchecked(oid,picks);
+      const cur={id:oid,...(await db.collection(C.out).doc(oid).get()).data()};   // 用最新的內容清理，剛標成沒寄出的才不會被清掉
+      const r=await purgeShipped(cur);await db.collection(C.out).doc(oid).update({purged:true,purgedAt:Date.now(),purgeInfo:r});toast(`已清理 ${r.items} 件${r.batches?`，${r.batches} 個入庫批次全部出完已刪除`:''}`,4000)}
     catch(e){toast('清理失敗：'+e.message,5000);return}}
-  await db.collection(C.out).doc(O.id).update({closed:on,closedAt:Date.now(),closedBy:me()});
+  await db.collection(C.out).doc(oid).update({closed:on,closedAt:Date.now(),closedBy:me()});
   if(on)showList();
 };
 async function showList(){
@@ -1382,7 +1436,7 @@ async function lateCancel(k){
   if(taken.length){toast(`有 ${taken.length} 件已經在別次出庫（${[...new Set(taken)].join('、')}）出掉了，不能恢復`,5000);return}
   for(let i=0;i<ops.length;i+=400){const b=db.batch();ops.slice(i,i+400).forEach(f=>f(b));await b.commit()}
   const oo=JSON.parse(JSON.stringify(O.orders)), t=oo.find(x=>ky(x)===k);
-  if(on){t.cancel=true;t.cancelAt=Date.now();t.cancelBy=me()}else{t.cancel=false;delete t.cancelAt;delete t.cancelBy}
+  if(on){t.cancel=true;t.cancelAt=Date.now();t.cancelBy=me()}else{t.cancel=false;delete t.cancelAt;delete t.cancelBy;delete t.cancelWhy}
   await db.collection(C.out).doc(O.id).update({orders:oo});
   toast(on?`單 ${o.no} 已取消，重新下載的 SG 出庫檔不會有這單`:`單 ${o.no} 已恢復出貨`,3500);
 }
