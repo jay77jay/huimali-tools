@@ -468,15 +468,16 @@ async function fixSku(orders){
   return n;
 }
 /* 產生出庫時「無紀錄」的件（當時索引不見），現在找得到入庫資料 → 補記成這次出貨，查籃子／舊籃才不會以為還在籃子 */
-async function fixNone(orders,outId,outName){
-  // 只自動補「無紀錄」的件；其他（結案清理後又被建回來的）可能是後來才補到的貨，要人確認 → 用「對帳」
-  const L=orders.filter(o=>!o.cancel).flatMap(o=>o.items.filter(it=>it.s==='none').map(it=>({o,it})));
+async function fixNone(orders,outId,outName,purged){
+  // 還沒結案清理：全部的件都檢查。產生出庫時「存紀錄」和「標已出貨」是兩步，中間斷網／關網頁會漏標 → 打開時補上
+  // 已清理過：只補「無紀錄」的件；其他（清理後又被建回來的）可能是後來才補到的貨，要人確認 → 用「對帳」
+  const L=orders.filter(o=>!o.cancel).flatMap(o=>o.items.filter(it=>it.s==='none'||!purged).map(it=>({o,it})));
   if(!L.length) return 0;
   const ds=await Promise.all(L.map(({it})=>db.collection(C.items).doc(it.id).get()));
   const ops=[];let n=0;
   L.forEach(({o,it},i)=>{const d=ds[i];if(!d.exists)return;const x=d.data();if(vOf(x)!==VID)return;
     if(x.shipped&&x.outId&&x.outId!==outId)return;   // 別次出庫已經出過
-    it.s='ok';it.box=x.box;n++;
+    if(it.s==='none'){it.s='ok';it.box=x.box;n++}
     if(!x.shipped)ops.push(db.collection(C.items).doc(it.id))});
   orders.forEach(o=>{if(o.status==='none'&&o.items.every(it=>it.s!=='none'))o.status='ok';if(o.partial&&o.items.every(it=>it.s!=='none'))o.partial=false});
   for(const part of chunk(ops,400)){const b=db.batch();part.forEach(r=>b.set(r,{shipped:true,outId,outName},{merge:true}));await b.commit()}
@@ -972,9 +973,10 @@ function stopListen(){unsub.forEach(f=>f());unsub=[]}
 let showClosed=false;
 /* ===== 結案清理：出掉的件，從入庫紀錄移除；整批出完就整批刪 ===== */
 async function purgeShipped(o){
-  const ids=o.orders.filter(x=>!x.cancel).flatMap(x=>x.items.filter(it=>it.s!=='none').map(it=>it.id));
+  const ids=[...new Set(o.orders.filter(x=>!x.cancel).flatMap(x=>x.items.map(it=>it.id)))];
   const docs=await Promise.all(ids.map(id=>db.collection(C.items).doc(id).get()));
-  const mine=docs.filter(d=>d.exists&&d.data().outId===o.id), byB={};
+  // 漏標「已出貨」的也一起清（取消的單上面已排除）；別次出庫出掉的、別的廠商的不動
+  const mine=docs.filter(d=>d.exists&&vOf(d.data())===VID&&(d.data().outId===o.id||!d.data().shipped)), byB={};
   mine.forEach(d=>(byB[d.data().bid]=byB[d.data().bid]||new Set()).add(d.id));
   // 同一件也可能在別的批次（同一份入庫單傳到兩批、重新確認檔）→ 一起清，不然之後重建索引又會變成「還在籃內」
   const mineIds=new Set(mine.map(d=>d.id));
@@ -1090,7 +1092,7 @@ async function openOut(id){
   let fixed=false;
   unsub.push(db.collection(C.out).doc(id).onSnapshot(d=>{if(!d.exists)return;O={id,...d.data()};renderOut();
     if(!fixed&&!O.void){fixed=true;const oo=JSON.parse(JSON.stringify(O.orders));
-      fixNone(oo,id,O.name).then(k=>fixSku(oo).then(n=>n+k)).then(n=>{if(n&&O&&O.id===id)return db.collection(C.out).doc(id).update({orders:oo})}).catch(e=>{console.warn(e);toast('補入庫資訊（括弧編號、廠商備註）失敗：'+e.message,6000)})}}));
+      fixNone(oo,id,O.name,!!O.purged).then(k=>fixSku(oo).then(n=>n+k)).then(n=>{if(n&&O&&O.id===id)return db.collection(C.out).doc(id).update({orders:oo})}).catch(e=>{console.warn(e);toast('補入庫資訊（括弧編號、廠商備註）失敗：'+e.message,6000)})}}));
   PK=null;PKL=false;PF=null;
   unsub.push(db.collection('pack_records').doc(packId(id)).onSnapshot(d=>{PK=d.exists?d.data():null;PKL=true;renderPack()},e=>{PKL=true;console.warn(e);toast('讀取包材紀錄失敗：'+e.message,5000)}));
   $('#tabs').style.display='flex';$('#backBtn').style.display='inline-block';show('orders');
