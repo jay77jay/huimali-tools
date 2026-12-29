@@ -436,7 +436,7 @@ async function readSheetLink(url,name){
   const id=(url.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/)||[])[1];
   if(!id) throw new Error('看不懂這個連結，請貼 docs.google.com/spreadsheets 開頭的連結');
   const gid=(url.match(/[#&?]gid=(\d+)/)||[])[1];
-  const api=`https://docs.google.com/spreadsheets/d/${id}/gviz/tq?tqx=out:csv&headers=1${gid?`&gid=${gid}`:''}`;
+  const api=`https://docs.google.com/spreadsheets/d/${id}/export?format=csv${gid?`&gid=${gid}`:''}`;   // 不用 gviz：同一欄混著數字與文字時，gviz 會把少數那種變成空白（客人 ID 會不見）
   let txt;
   try{const r=await fetch(api);txt=await r.text();if(!r.ok)throw 0}catch(e){throw new Error('讀不到這個試算表。請確認廠商有開「知道連結的任何人都能檢視」，或改用下載檔案的方式')}
   if(/^\s*<(!doctype|html)/i.test(txt)) throw new Error('這個試算表沒有公開分享（需要登入才能看）。請廠商開「知道連結的任何人都能檢視」，或改用下載檔案的方式');
